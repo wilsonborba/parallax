@@ -53,3 +53,9 @@ target
 .externalNativeBuild
 .cxx
 local.properties
+
+# Local docs, caches, build artifacts, and Kotlin error logs
+/docs/
+/.cache/
+/dist/
+.kotlin/
