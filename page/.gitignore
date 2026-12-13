@@ -43,3 +43,9 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local deploy scripts
+scripts/
+
+# Regenerated at deploy time from ../install.sh (see scripts/app_prod_deploy.sh)
+web/install.sh
