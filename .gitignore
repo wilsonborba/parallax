@@ -60,3 +60,9 @@ page/scripts/
 
 # Regenerated at deploy time from install.sh
 page/web/install.sh
+
+# Local docs, caches, build artifacts, and Kotlin error logs
+/docs/
+/.cache/
+/dist/
+.kotlin/
