@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1 - 2026-12-15
+
+### Bug Fixes
+
+- Resolve timestamps from remote annotated tags
+- Verify signed launcher in tagged releases
+- Normalize synthetic tag fixture on macOS
+- Show the release and deployment time together
+
 ## v0.3.0 - 2026-12-15
 
 ### Bug Fixes

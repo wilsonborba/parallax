@@ -10,6 +10,10 @@ on:
         description: 'Release deployment time (YYYY-MM-DDTHH:mm:ss+07:00); leave empty for development'
         required: false
         type: string
+      release_tag:
+        description: 'Verify and package the exact source of an existing annotated release tag'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -34,14 +38,31 @@ jobs:
           fetch-depth: 0
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - name: Test release tag timestamp discovery
+        run: bash packaging/tests/test-release-tag-timestamp.sh
+      - name: Select tagged source for release verification
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          MANUAL_DEPLOYED_AT: ${{ inputs.deployed_at }}
+        run: |
+          [[ -z "$MANUAL_DEPLOYED_AT" ]] || { echo 'Do not supply deployed_at with release_tag' >&2; exit 1; }
+          [[ "$RELEASE_TAG" == v* ]] && git check-ref-format "refs/tags/$RELEASE_TAG" || { echo 'Invalid release tag' >&2; exit 1; }
+          # Save only the corrected fixture and timestamp helper from this workflow revision.
+          cp packaging/tests/test-macos-install.sh "$RUNNER_TEMP/parallax-test-macos-install.sh"
+          cp packaging/release-tag-timestamp.sh "$RUNNER_TEMP/parallax-release-tag-timestamp.sh"
+          git fetch --quiet --no-tags origin "+refs/tags/$RELEASE_TAG:refs/parallax/verification-tag"
+          [[ "$(git cat-file -t refs/parallax/verification-tag)" == tag ]] || { echo 'Release tag must be annotated' >&2; exit 1; }
+          git checkout --detach 'refs/parallax/verification-tag^{commit}'
+          echo "PARALLAX_VERIFY_RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
       - name: Set release deployment timestamp
         env:
           MANUAL_DEPLOYED_AT: ${{ inputs.deployed_at }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            epoch="$(git for-each-ref --format='%(taggerdate:unix)' "refs/tags/$GITHUB_REF_NAME")"
-            [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "Release tag must be annotated" >&2; exit 1; }
-            deployed_at="$(TZ=Asia/Bangkok date -r "$epoch" '+%Y-%m-%dT%H:%M:%S')+07:00"
+          if [[ -n "${PARALLAX_VERIFY_RELEASE_TAG:-}" ]]; then
+            deployed_at="$(bash "$RUNNER_TEMP/parallax-release-tag-timestamp.sh" "$PARALLAX_VERIFY_RELEASE_TAG")"
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            deployed_at="$(bash packaging/release-tag-timestamp.sh "$GITHUB_REF_NAME")"
           else
             deployed_at="$MANUAL_DEPLOYED_AT"
           fi
@@ -188,6 +209,9 @@ jobs:
           (cd host/target && shasum -a 256 "$archive" > "$archive.sha256")
       - name: Test fresh and repeat installation from local release fixture
         run: |
+          if [[ -n "${PARALLAX_VERIFY_RELEASE_TAG:-}" ]]; then
+            cp "$RUNNER_TEMP/parallax-test-macos-install.sh" packaging/tests/test-macos-install.sh
+          fi
           bash packaging/tests/test-macos-launcher.sh
           bash packaging/tests/test-macos-install.sh
       - uses: actions/upload-artifact@v4

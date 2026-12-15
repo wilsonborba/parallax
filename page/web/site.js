@@ -50,6 +50,10 @@
     "'": '&#39;'
   } [c]));
   const t = key => escape(strings[key] || key);
+  const deploymentTime = value => {
+    const match = typeof value === 'string' && value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})\+07:00$/);
+    return match ? `${match[1]} ${match[2]} ICT` : '';
+  };
   const link = (r, label, attrs = '') => `<a href="/v1/${r}" ${attrs}>${label}</a>`;
   const card = (title, desc) => `<article class="card"><h2>${title}</h2><p>${desc}</p></article>`;
   const groupLinks = (group, names) => group.map(r => {
@@ -228,15 +232,15 @@
     for (const selector of ['meta[property="og:title"]', 'meta[name="twitter:title"]']) {
       document.querySelector(selector).content = strings.siteMetaTitle;
     }
+    const deployed = deploymentTime(metadata.deployed_at);
     footer.innerHTML = `<div class="grid"><div class="footer-inner">
       <div><div class="footer-brand">PARALLAX</div><p class="footer-note">${t('siteBuiltBy')}</p></div>
       <nav class="footer-links" aria-label="${t('siteAllPages')}">
         ${routes.map(r => link(r, t(labels[r]))).join('')}
       </nav>
       <div class="footer-meta">
-        ${t('siteRelease')} ${escape(metadata.version)}
-        ${metadata.deployed_at ? `<br>${t('siteDeployed')} ${escape(metadata.deployed_at)}` : ''}
-        <br>${t('footerCopyright')}
+        ${metadata.version && deployed ? `<div><span class="footer-version">v${escape(metadata.version)}</span> · <span class="footer-deployed">${escape(deployed)}</span></div>` : ''}
+        <div>${t('footerCopyright')}</div>
       </div>
     </div></div>`;
   }

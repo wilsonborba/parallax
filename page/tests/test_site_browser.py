@@ -3,6 +3,7 @@
 Run with websocket-client installed and PARALLAX_BROWSER_TEST=1. The build and
 browser profiles stay in .cache/backend-159; no production service is touched.
 """
+import datetime
 import functools
 import http.server
 import json
@@ -200,6 +201,30 @@ class SiteBrowserTest(unittest.TestCase):
         self.assertTrue(self.js("!!document.querySelector('main a[href=\"/v1/download#install\"]')"))
         self.visit('/v1/community')
         self.assertTrue(self.js("!!document.querySelector('main a[href=\"https://github.com/wilsonborba/parallax\"]')"))
+
+    def test_footer_uses_website_release_metadata_in_ict(self):
+        metadata = json.loads((self.output / 'version.json').read_text())
+        assets = json.loads((self.output / 'release-assets.json').read_text())
+        version = 'v' + metadata['version']
+        deployed = datetime.datetime.fromisoformat(metadata['deployed_at']).strftime('%Y-%m-%d %H:%M:%S ICT')
+        try:
+            for timezone in ('America/Los_Angeles', 'Asia/Tokyo'):
+                self.command('Emulation.setTimezoneOverride', {'timezoneId': timezone})
+                self.visit('/v1/download')
+                self.wait_for(f"document.querySelector('.footer-version')?.textContent === {json.dumps(version)}")
+                for lang in ('en', 'pt', 'th'):
+                    self.js(f"document.querySelector('#language').value='{lang}'; document.querySelector('#language').dispatchEvent(new Event('change'))")
+                    self.wait_for(f"document.documentElement.lang === '{lang}'")
+                    self.assertEqual(f'{version} · {deployed}',
+                                     self.js("document.querySelector('.footer-meta > div').textContent"))
+                    self.assertEqual(version, self.js("document.querySelector('.footer-version').textContent"))
+                    self.assertEqual(deployed, self.js("document.querySelector('.footer-deployed').textContent"))
+                    self.assertIn('© 2026 Asodya', self.js("document.querySelector('.footer-meta > div:last-child').textContent"))
+                self.wait_for("document.querySelectorAll('.download-list a[href]').length === 4")
+                native_release = '/releases/download/v' + assets['native_version'] + '/'
+                self.assertTrue(self.js(f"[...document.querySelectorAll('.download-list a[href]')].every(a => a.href.includes({json.dumps(native_release)}))"))
+        finally:
+            self.command('Emulation.setTimezoneOverride', {'timezoneId': ''})
 
     def test_download_prerequisites_in_each_language(self):
         self.command('Emulation.setDeviceMetricsOverride', {'width': 1024, 'height': 800, 'deviceScaleFactor': 1, 'mobile': False})
