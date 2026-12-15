@@ -24,7 +24,7 @@ esac
 MOCK
 cat > "$tmp/bin/file" <<'MOCK'
 #!/bin/sh
-printf '%s: Mach-O 64-bit executable arm64\n' "$1"
+printf '%s: Mach-O 64-bit executable %s\n' "$1" "${TEST_MAC_ARCH:-arm64}"
 MOCK
 cat > "$tmp/bin/sips" <<'MOCK'
 #!/bin/sh
@@ -144,6 +144,28 @@ for failure in fail signal; do
 done
 rm "$tmp/bin/mv"
 cp "$tmp/release/prlx-hostd" "$app/bin/prlx-hostd"
+# Intel's installed runtime must work without Homebrew or MacPorts on the client.
+cp -R "$tmp/release" "$tmp/intel-release"
+mkdir "$tmp/intel-release/lib" "$tmp/intel-home"
+cp "$tmp/release/prlx-hostd" "$tmp/intel-release/ffmpeg"
+for name in libavcodec.61.dylib libavdevice.61.dylib libavfilter.10.dylib libavformat.61.dylib libavutil.59.dylib libswresample.5.dylib libswscale.8.dylib libx264.165.dylib; do
+  printf 'mock shared library %s\n' "$name" > "$tmp/intel-release/lib/$name"
+done
+for name in FFmpeg-COPYING.GPLv3 x264-COPYING OpenSSL-APACHE-2.0.txt Intel-runtime-SOURCES.txt; do
+  printf 'mock notice %s\n' "$name" > "$tmp/intel-release/LICENSES/$name"
+done
+intel_archive=parallax-macos-experimental-x86_64.tar.gz
+tar -czf "$tmp/www/$intel_archive" -C "$tmp/intel-release" .
+(cd "$tmp/www" && shasum -a 256 "$intel_archive" > "$intel_archive.sha256")
+curl -fsSL "$base/install.sh" | env PATH="$tmp/bin:$PATH" HOME="$tmp/intel-home" TMPDIR="$tmp/temp" \
+  TEST_MAC_ARCH=x86_64 PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" bash
+intel_app="$tmp/intel-home/Library/Application Support/Parallax"
+cmp "$intel_app/bin/ffmpeg" "$tmp/intel-release/ffmpeg"
+for name in libavcodec.61.dylib libavdevice.61.dylib libavfilter.10.dylib libavformat.61.dylib libavutil.59.dylib libswresample.5.dylib libswscale.8.dylib libx264.165.dylib; do
+  cmp "$intel_app/lib/$name" "$tmp/intel-release/lib/$name"
+done
+HOME="$tmp/intel-home" TEST_MAC_ARCH=x86_64 PATH="$tmp/bin:$PATH" "$tmp/intel-home/.local/bin/parallax" doctor | grep -F 'Bundled FFmpeg runtime: OK'
+HOME="$tmp/intel-home" TEST_MAC_ARCH=x86_64 PATH="$tmp/bin:$PATH" "$tmp/intel-home/.local/bin/parallax" host --help | grep -F "ffmpeg=$intel_app/bin/ffmpeg"
 # Never overwrite a similarly named application belonging to someone else.
 mkdir -p "$tmp/other-home/Applications/Parallax Host.app/Contents"
 printf 'unrelated app\n' > "$tmp/other-home/Applications/Parallax Host.app/Contents/Info.plist"
