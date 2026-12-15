@@ -55,9 +55,16 @@ fn start_at(addr: SocketAddr, running: Arc<AtomicBool>) -> Result<SocketAddr, St
     Ok(addr)
 }
 
+fn configure_accepted_stream(stream: &TcpStream) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(1)))
+}
+
 fn handle(mut stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    if configure_accepted_stream(&stream).is_err() {
+        return;
+    }
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut request = [0u8; 2048];
     let mut used = 0;
@@ -101,6 +108,38 @@ fn handle(mut stream: TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepted_nonblocking_socket_uses_bounded_blocking_reads() {
+        use std::os::fd::AsRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let (server, _) = loop {
+            match listener.accept() {
+                Ok(value) => break value,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::yield_now(),
+                Err(e) => panic!("accept failed: {e}"),
+            }
+        };
+        server.set_nonblocking(true).unwrap();
+        configure_accepted_stream(&server).unwrap();
+        let flags = unsafe { libc::fcntl(server.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(flags, -1);
+        assert_eq!(flags & libc::O_NONBLOCK, 0);
+        let worker = std::thread::spawn(move || handle(server));
+        std::thread::sleep(Duration::from_millis(100));
+        client
+            .write_all(b"GET /version HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        worker.join().unwrap();
+    }
+
     #[test]
     fn serves_version_only_on_loopback() {
         let running = Arc::new(AtomicBool::new(true));

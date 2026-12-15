@@ -132,6 +132,9 @@ jobs:
           pkg-config --modversion libavcodec
           cargo build --locked --release --jobs 2 --bin prlx-hostd --bin prlx-host-ui
           cargo test --locked --release --jobs 2 --lib version_http::tests::serves_version_only_on_loopback
+          cargo test --locked --release --jobs 2 --lib accepted_nonblocking
+          cargo test --locked --release --jobs 2 --lib status_socket_rejects_oversized_command
+          cargo test --locked --release --jobs 2 --lib status_command_has_a_wall_clock_deadline
       - name: Save host release build cache
         if: steps.host-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
