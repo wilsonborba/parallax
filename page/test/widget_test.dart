@@ -1,3 +1,4 @@
+import "package:flutter/material.dart";
 import "package:flutter_test/flutter_test.dart";
 import "package:flutter/services.dart";
 import "package:page/app/app.dart";
@@ -46,5 +47,14 @@ void main() {
     expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.quest);
     await showRoute('/v1/downloads');
     expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.download);
+    for (final file in ['parallax-quest.apk', 'parallax-host_0.2.0_amd64.deb']) {
+      final link = find.byWidgetPredicate((widget) =>
+        widget is Semantics && widget.properties.link == true &&
+        widget.properties.linkUrl?.path.endsWith('/$file') == true,
+      );
+      expect(link, findsOneWidget);
+      final button = tester.widget<FilledButton>(find.descendant(of: link, matching: find.byType(FilledButton)));
+      expect(button.onPressed, isNotNull);
+    }
   });
 }
