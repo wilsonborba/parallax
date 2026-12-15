@@ -119,6 +119,12 @@ abstract class AppLocalizations {
   /// **'Pages'**
   String get navPages;
 
+  /// No description provided for @navCommunity.
+  ///
+  /// In en, this message translates to:
+  /// **'Community'**
+  String get navCommunity;
+
   /// No description provided for @navBrand.
   ///
   /// In en, this message translates to:

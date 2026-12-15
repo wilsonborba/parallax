@@ -18,6 +18,9 @@ class AppLocalizationsPt extends AppLocalizations {
   String get navPages => 'Páginas';
 
   @override
+  String get navCommunity => 'Comunidade';
+
+  @override
   String get navBrand => 'PARALLAX';
 
   @override
@@ -482,6 +485,9 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
 
   @override
   String get navPages => 'Páginas';
+
+  @override
+  String get navCommunity => 'Comunidade';
 
   @override
   String get navBrand => 'PARALLAX';

@@ -68,88 +68,89 @@ class _LandingPageState extends State<LandingPage> {
             child: AnimatedBackground(scrollOffset: _scrollOffset),
           ),
 
-          // Scrollable content
+          // Keep the header visible while the content scrolls below it.
           Positioned.fill(
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              padding: const EdgeInsets.only(top: 64),
-              child: Column(
-                children: [
-                  ...switch (widget.tab) {
-                    LandingTab.home => [
-                      HeroSection(l10n: l10n, fallback: fallbackData.hero, onGetStarted: () => widget.navigate(LandingTab.download)),
-                      AboutSection(l10n: l10n, fallback: fallbackData.about),
-                    ],
-                    LandingTab.quest => [QuestShowcaseSection(l10n: l10n)],
-                    LandingTab.features => [FeaturesSection(l10n: l10n, fallbackItems: fallbackData.features)],
-                    LandingTab.architecture => [ArchitectureSection(l10n: l10n, fallback: fallbackData.architecture)],
-                    LandingTab.setup => [HowItWorksSection(l10n: l10n, fallbackSteps: fallbackData.steps), GettingStartedSection(l10n: l10n, fallbackSamples: fallbackData.gettingStarted)],
-                    LandingTab.protocol => [ProtocolSection(l10n: l10n, fallback: fallbackData.protocol)],
-                    LandingTab.roadmap => [RoadmapSection(l10n: l10n, fallback: fallbackData.roadmap)],
-                    LandingTab.community => [CommunitySection(l10n: l10n, fallback: fallbackData.community), FinalCtaSection(l10n: l10n, fallback: fallbackData.finalCta)],
-                    LandingTab.download => [const _Downloads()],
-                  },
-                  // Footer
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        top: BorderSide(
-                          color: isDark ? const Color(0xFF262626) : const Color(0xFFE5E7EB),
-                        ),
-                      ),
-                    ),
+            child: Column(
+              children: [
+                ParallaxHeader(
+                  active: widget.tab.name,
+                  navigate: (name) => widget.navigate(LandingTab.values.byName(name)),
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    controller: _scrollController,
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        // Top row: copyright | ecosystem label
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          runAlignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 12,
-                          runSpacing: 6,
-                          children: [
-                            Text(
-                              l10n?.footerCopyright ?? "© 2026 Asodya. All rights reserved.",
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                            Text(
-                              "ASODYA ECOSYSTEM",
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                letterSpacing: 1.5,
-                                color: colorScheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
+                        ...switch (widget.tab) {
+                          LandingTab.home => [
+                            HeroSection(l10n: l10n, fallback: fallbackData.hero, onGetStarted: () => widget.navigate(LandingTab.download)),
+                            AboutSection(l10n: l10n, fallback: fallbackData.about),
                           ],
-                        ),
-                        const SizedBox(height: 10),
-                        // Bottom line: deploy timestamp in Bangkok time (ICT UTC+7)
-                        Text(
-                          "$_kBuildTimestamp ICT (UTC+7)",
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-                            letterSpacing: 0.8,
-                            fontSize: 10,
+                          LandingTab.quest => [QuestShowcaseSection(l10n: l10n)],
+                          LandingTab.features => [FeaturesSection(l10n: l10n, fallbackItems: fallbackData.features)],
+                          LandingTab.architecture => [ArchitectureSection(l10n: l10n, fallback: fallbackData.architecture)],
+                          LandingTab.setup => [HowItWorksSection(l10n: l10n, fallbackSteps: fallbackData.steps), GettingStartedSection(l10n: l10n, fallbackSamples: fallbackData.gettingStarted)],
+                          LandingTab.protocol => [ProtocolSection(l10n: l10n, fallback: fallbackData.protocol)],
+                          LandingTab.roadmap => [RoadmapSection(l10n: l10n, fallback: fallbackData.roadmap)],
+                          LandingTab.community => [CommunitySection(l10n: l10n, fallback: fallbackData.community), FinalCtaSection(l10n: l10n, fallback: fallbackData.finalCta)],
+                          LandingTab.download => [const _Downloads()],
+                        },
+                        // Footer
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(
+                                color: isDark ? const Color(0xFF262626) : const Color(0xFFE5E7EB),
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Top row: copyright | ecosystem label
+                              Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                runAlignment: WrapAlignment.center,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 12,
+                                runSpacing: 6,
+                                children: [
+                                  Text(
+                                    l10n?.footerCopyright ?? "© 2026 Asodya. All rights reserved.",
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  Text(
+                                    "ASODYA ECOSYSTEM",
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      letterSpacing: 1.5,
+                                      color: colorScheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              // Bottom line: deploy timestamp in Bangkok time (ICT UTC+7)
+                              Text(
+                                "$_kBuildTimestamp ICT (UTC+7)",
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                                  letterSpacing: 0.8,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ),
-
-          // Sticky Navigation Header
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: ParallaxHeader(active: widget.tab.name, navigate: (name) => widget.navigate(LandingTab.values.byName(name))),
           ),
         ],
       ),

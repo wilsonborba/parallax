@@ -18,6 +18,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get navPages => 'Pages';
 
   @override
+  String get navCommunity => 'Community';
+
+  @override
   String get navBrand => 'PARALLAX';
 
   @override
