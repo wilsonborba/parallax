@@ -26,6 +26,9 @@ const DEFAULT_SOCKET_PATH: &str = "~/.local/share/prlx/prlx.sock";
 const SOCKET_ENV_VAR: &str = "PRLX_SOCKET_PATH";
 const MAX_STREAMS: u32 = 3;
 const PAIRED_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_STATUS_CLIENTS: usize = 16;
+const MAX_STATUS_LINE_BYTES: usize = 4096;
+const STATUS_LINE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 pub struct StreamConfig {
@@ -670,6 +673,9 @@ fn handle_client(
     client_addr: SocketAddr,
     default_target_port: Option<u16>,
 ) -> Result<(), String> {
+    // BSD may inherit O_NONBLOCK from the listening socket. OpenSSL's
+    // blocking handshake and framed reads require accepted sockets to block.
+    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
         .map_err(|e| e.to_string())?;
@@ -937,15 +943,26 @@ fn run_status_socket(
     daemon_status: Arc<Mutex<DaemonStatus>>,
     running: Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let clients = Arc::new(AtomicUsize::new(0));
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
+                if clients
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                        (n < MAX_STATUS_CLIENTS).then_some(n + 1)
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+                let clients = Arc::clone(&clients);
                 let controller = Arc::clone(&stream_controller);
                 let status = Arc::clone(&daemon_status);
                 thread::spawn(move || {
                     if let Err(err) = handle_status_client(stream, controller, status) {
                         logging::warn("control", format!("Status client error: {err}"));
                     }
+                    clients.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -957,24 +974,66 @@ fn run_status_socket(
     Ok(())
 }
 
+// A per-command wall-clock deadline prevents a client from holding one of the
+// bounded status slots by trickling bytes just inside the socket timeout.
+fn read_status_line(
+    reader: &mut impl BufRead,
+    stream: &UnixStream,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
+    let deadline = Instant::now() + timeout;
+    let mut line = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("status command deadline exceeded".into());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|err| err.to_string())?;
+        let bytes = reader.fill_buf().map_err(|err| err.to_string())?;
+        if bytes.is_empty() {
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                Err("incomplete status command".into())
+            };
+        }
+        let count = bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        if line.len() + count > MAX_STATUS_LINE_BYTES {
+            return Err("invalid or oversized status command".into());
+        }
+        let complete = bytes[count - 1] == b'\n';
+        line.extend_from_slice(&bytes[..count]);
+        reader.consume(count);
+        if complete {
+            return String::from_utf8(line)
+                .map(Some)
+                .map_err(|_| "invalid status command encoding".into());
+        }
+    }
+}
+
 fn handle_status_client(
     mut stream: UnixStream,
     stream_controller: Arc<StreamController>,
     daemon_status: Arc<Mutex<DaemonStatus>>,
 ) -> Result<(), String> {
-    let mut buffer = String::new();
+    stream
+        .set_nonblocking(false)
+        .map_err(|err| err.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|err| err.to_string())?;
     let mut reader = std::io::BufReader::new(stream.try_clone().map_err(|err| err.to_string())?);
 
     loop {
-        buffer.clear();
-        if reader
-            .read_line(&mut buffer)
-            .map_err(|err| err.to_string())?
-            == 0
-        {
+        let Some(buffer) = read_status_line(&mut reader, &stream, STATUS_LINE_TIMEOUT)? else {
             return Ok(());
-        }
-
+        };
         let line = buffer.trim();
         match line {
             "version" => {
@@ -1204,6 +1263,180 @@ mod lifecycle_tests {
         let slot = slots.get_mut(&id).unwrap();
         slot.security = Some(owner);
         slot.handle = Some(StreamingHandle { stop, join });
+    }
+
+    // Model BSD's inherited O_NONBLOCK explicitly so this regression is
+    // meaningful on Linux too. The client verifies the real certificate pin.
+    #[test]
+    fn accepted_nonblocking_control_socket_pairs_and_remains_open() {
+        use crate::control::crypto;
+        use openssl::hash::MessageDigest;
+        use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (acceptor, fingerprint) = crate::control::tls::create_identity().unwrap();
+        let daemon_status = Arc::new(Mutex::new(DaemonStatus {
+            state: DaemonState::Waiting,
+            pin: None,
+            qr_uri: None,
+            authenticated_sessions: 0,
+        }));
+        let server = thread::spawn(move || {
+            let (stream, peer) = loop {
+                match listener.accept() {
+                    Ok(value) => break value,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept failed: {e}"),
+                }
+            };
+            stream.set_nonblocking(true).unwrap();
+            handle_client(
+                stream,
+                Arc::new(acceptor),
+                "test-pairing-token".to_string(),
+                Arc::new(controller()),
+                daemon_status,
+                Arc::new(Mutex::new(PairingLimiter::default())),
+                peer,
+                Some(5000),
+            )
+        });
+
+        let mut connector = SslConnector::builder(SslMethod::tls_client()).unwrap();
+        connector.set_verify_callback(SslVerifyMode::PEER, move |_verified, context| {
+            context.error_depth() == 0
+                && context.current_cert().is_some_and(|certificate| {
+                    certificate
+                        .digest(MessageDigest::sha256())
+                        .is_ok_and(|digest| {
+                            digest
+                                .iter()
+                                .map(|b| format!("{b:02x}"))
+                                .collect::<String>()
+                                == fingerprint
+                        })
+                })
+        });
+        let raw = TcpStream::connect(addr).unwrap();
+        raw.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        raw.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut client = connector
+            .build()
+            .configure()
+            .unwrap()
+            .verify_hostname(false)
+            .connect("parallax", raw)
+            .expect("pinned TLS handshake");
+        thread::sleep(Duration::from_millis(200));
+        write_frame(
+            &mut client,
+            &Frame::new(MessageType::Hello, b"secure=2".to_vec()),
+        )
+        .unwrap();
+        let hello = read_frame(&mut client).unwrap().expect("HelloAck");
+        assert_eq!(hello.message_type, MessageType::HelloAck);
+        assert_eq!(hello.payload, b"secure=2");
+        write_frame(
+            &mut client,
+            &Frame::new(
+                MessageType::PairRequest,
+                b"test-pairing-token|5000".to_vec(),
+            ),
+        )
+        .unwrap();
+        let challenge = read_frame(&mut client).unwrap().expect("auth challenge");
+        assert_eq!(challenge.message_type, MessageType::AuthChallenge);
+        let master = crypto::derive_master_key("test-pairing-token");
+        let session_key = crypto::derive_session_key(&master, &challenge.payload);
+        let response = crypto::hmac_sha256(&session_key, &challenge.payload);
+        write_frame(
+            &mut client,
+            &Frame::new(MessageType::AuthResponse, response),
+        )
+        .unwrap();
+        let accepted = read_frame(&mut client).unwrap().expect("pair accept");
+        assert_eq!(accepted.message_type, MessageType::PairAccept);
+        assert_eq!(accepted.payload.len(), 32);
+        // Exercise the real 20-second handshake watchdog and the paired
+        // idle timeout while sending heartbeats on a long-lived connection.
+        for _ in 0..2 {
+            thread::sleep(Duration::from_millis(10_500));
+            write_frame(&mut client, &Frame::new(MessageType::Ping, Vec::new())).unwrap();
+            assert_eq!(
+                read_frame(&mut client).unwrap().unwrap().message_type,
+                MessageType::Pong
+            );
+        }
+        drop(client);
+        assert!(server.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn accepted_nonblocking_status_socket_handles_delayed_commands() {
+        use std::io::{BufRead, BufReader, Write};
+        let (mut client, server_stream) = UnixStream::pair().unwrap();
+        server_stream.set_nonblocking(true).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let status = Arc::new(Mutex::new(DaemonStatus {
+            state: DaemonState::Waiting,
+            pin: None,
+            qr_uri: None,
+            authenticated_sessions: 0,
+        }));
+        let worker = thread::spawn(move || {
+            handle_status_client(server_stream, Arc::new(controller()), status)
+        });
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        for _ in 0..2 {
+            thread::sleep(Duration::from_millis(150));
+            client.write_all(b"status\n").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("state="));
+        }
+        drop(reader);
+        drop(client);
+        assert!(worker.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn status_socket_rejects_oversized_command() {
+        let (mut client, server_stream) = UnixStream::pair().unwrap();
+        server_stream.set_nonblocking(true).unwrap();
+        let status = Arc::new(Mutex::new(DaemonStatus {
+            state: DaemonState::Waiting,
+            pin: None,
+            qr_uri: None,
+            authenticated_sessions: 0,
+        }));
+        let worker = thread::spawn(move || {
+            handle_status_client(server_stream, Arc::new(controller()), status)
+        });
+        client
+            .write_all(&vec![b'x'; MAX_STATUS_LINE_BYTES + 1])
+            .unwrap();
+        assert!(worker.join().unwrap().unwrap_err().contains("oversized"));
+    }
+
+    #[test]
+    fn status_command_has_a_wall_clock_deadline() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let socket = server.try_clone().unwrap();
+        let worker = thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(server);
+            read_status_line(&mut reader, &socket, Duration::from_millis(250))
+        });
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(75));
+            client.write_all(b"x").unwrap();
+        }
+        assert!(worker.join().unwrap().is_err());
     }
 
     #[test]
