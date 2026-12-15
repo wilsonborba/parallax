@@ -8,6 +8,7 @@ import com.parallax.receiver.core.logging.LoggerProvider
 import com.parallax.receiver.core.streaming.H264StreamReceiver
 import com.parallax.receiver.dal.local.SettingsStore
 import com.parallax.receiver.domain.model.MonitorPanelState
+import com.parallax.receiver.domain.model.MonitorMode
 import com.parallax.receiver.domain.model.StreamConfig
 import com.parallax.receiver.domain.model.StreamState
 import com.parallax.receiver.domain.model.UiState
@@ -61,6 +62,8 @@ class StreamSessionService(
     private var controlSession: ControlClient.ControlSession? = null
     private var heartbeatJob: Job? = null
     private val ownedStreams = OwnedStreams()
+    // Session-local bindings prevent one client from stopping or detaching another client's stream.
+    private val physicalMonitorStreams = mutableMapOf<String, Int>()
     private var resumeOnSurfaceAvailable: Boolean = false
     private var sessionGeneration = 0L
     private var primaryReceiverGeneration = 0L
@@ -112,6 +115,8 @@ class StreamSessionService(
                 receiverRunning = false,
                 receiverStats = emptyMap(),
                 monitorPanels = emptyList(),
+                monitorMode = MonitorMode.Unknown,
+                availablePhysicalMonitors = 0,
             )
         }
         connectionJob = coroutineScope.launch {
@@ -152,6 +157,8 @@ class StreamSessionService(
                 receiverRunning = false,
                 receiverStats = emptyMap(),
                 monitorPanels = emptyList(),
+                monitorMode = MonitorMode.Unknown,
+                availablePhysicalMonitors = 0,
             )
         }
         appendDebugLog("info", "Stream stopped by user.")
@@ -316,6 +323,27 @@ class StreamSessionService(
     fun requestAddMonitor() {
         runTopologyCommand("Monitor added.") { session ->
             val displays = topologyStep("listDisplays", session) { session.listDisplays() }
+            if (PhysicalMonitorTopology.isMac(displays)) {
+                require(session === controlSession && 1 in ownedStreams.all()) { "Connect the primary stream before adding a physical monitor." }
+                val streams = topologyStep("listStreams", session) { session.listStreams() }
+                val selected = PhysicalMonitorTopology.available(displays, streams, physicalMonitorStreams).firstOrNull()
+                    ?: throw IllegalStateException("No available secondary physical display. Extend the Mac desktop and refresh.")
+                val slot = PhysicalMonitorTopology.freeSlot(streams, physicalMonitorStreams)
+                    ?: throw IllegalStateException("Maximum of ${MAX_STREAMS - 1} extra monitors reached.")
+                val primary = displays.physical.firstOrNull { it.primary && it.connected && it.id.startsWith(PhysicalMonitorTopology.PREFIX) }
+                    ?: throw IllegalStateException("The primary Mac display is unavailable.")
+                session.setStreamConfig(streamId = slot, displayId = selected.id)
+                try {
+                    session.startStream(slot)
+                } catch (error: Exception) {
+                    try { session.setStreamConfig(streamId = slot, displayId = primary.id) } catch (_: Exception) { }
+                    throw error
+                }
+                physicalMonitorStreams[selected.id] = slot
+                ownedStreams.started(slot)
+                syncTopology(session, "Monitor ${selected.name} added.")
+                return@runTopologyCommand
+            }
             val occupiedSlots = displays.virtual.mapNotNull { parseStreamIdFromDisplayId(it.id) }.toSet()
             // stream 1 is reserved for the primary panel; virtual additions start at stream 2.
             val slot = (2..MAX_STREAMS).firstOrNull { it !in occupiedSlots }
@@ -347,8 +375,24 @@ class StreamSessionService(
             return
         }
         runTopologyCommand("Monitor removed.") { session ->
+            if (displayId.startsWith(PhysicalMonitorTopology.PREFIX)) {
+                require(session === controlSession) { "Connect the primary stream before changing physical monitors." }
+                val displays = session.listDisplays()
+                val primary = displays.physical.firstOrNull { it.primary && it.connected && it.id.startsWith(PhysicalMonitorTopology.PREFIX) }
+                    ?: throw IllegalStateException("The primary Mac display is unavailable.")
+                val slot = PhysicalMonitorTopology.assignedSlot(displayId, physicalMonitorStreams)
+                PhysicalMonitorTopology.detach(displayId, physicalMonitorStreams, session.listStreams(), primary.id,
+                    stop = { id -> session.stopStream(id); ownedStreams.stopped(id) },
+                    reassign = { id, primaryId -> session.setStreamConfig(streamId = id, displayId = primaryId) },
+                )
+                ownedStreams.stopped(slot)
+                syncTopology(session, "Monitor detached.")
+                return@runTopologyCommand
+            }
             val streams = topologyStep("listStreams", session) { session.listStreams() }
-            val attached = streams.firstOrNull { it.displayId == displayId && it.running }
+            val virtualSlot = parseStreamIdFromDisplayId(displayId)?.takeIf { it in 2..MAX_STREAMS }
+                ?: throw IllegalArgumentException("An extra virtual monitor is required.")
+            val attached = streams.firstOrNull { it.displayId == displayId && it.running && it.streamId == virtualSlot }
             if (attached != null) {
                 topologyStep("stopStream(${attached.streamId})", session) { session.stopStream(attached.streamId) }
                 if (session === controlSession) ownedStreams.stopped(attached.streamId)
@@ -363,6 +407,17 @@ class StreamSessionService(
             return
         }
         runTopologyCommand("Monitor started.") { session ->
+            if (displayId.startsWith(PhysicalMonitorTopology.PREFIX)) {
+                require(session === controlSession && 1 in ownedStreams.all()) { "Connect the primary stream before starting a physical monitor." }
+                val slot = PhysicalMonitorTopology.assignedSlot(displayId, physicalMonitorStreams)
+                val available = session.listDisplays().physical.any { it.id == displayId && it.connected && !it.primary && it.width > 0 && it.height > 0 }
+                require(available) { "This physical display is no longer available." }
+                val stream = session.listStreams().firstOrNull { it.streamId == slot }
+                require(stream == null || stream.displayId == displayId) { "Monitor stream configuration changed; refresh and retry." }
+                if (stream?.running != true) { session.setStreamConfig(streamId = slot, displayId = displayId); session.startStream(slot); ownedStreams.started(slot) }
+                syncTopology(session, "Monitor started.")
+                return@runTopologyCommand
+            }
             val status = topologyStep("configureAndStartMonitor($displayId)", session) {
                 configureAndStartMonitor(session, displayId)
             }
@@ -375,6 +430,16 @@ class StreamSessionService(
             return
         }
         runTopologyCommand("Monitor stopped.") { session ->
+            if (displayId.startsWith(PhysicalMonitorTopology.PREFIX)) {
+                require(session === controlSession) { "Connect the primary stream before changing physical monitors." }
+                val slot = PhysicalMonitorTopology.assignedSlot(displayId, physicalMonitorStreams)
+                val stream = session.listStreams().firstOrNull { it.streamId == slot }
+                require(stream == null || stream.displayId == displayId) { "Monitor stream configuration changed; refresh and retry." }
+                if (stream?.running == true) session.stopStream(slot)
+                ownedStreams.stopped(slot)
+                syncTopology(session, "Monitor stopped.")
+                return@runTopologyCommand
+            }
             topologyStep("stopMonitorByDisplay($displayId)", session) { stopMonitorByDisplay(session, displayId) }
             topologyStep("syncTopology", session) { syncTopology(session, "Monitor $displayId stopped.") }
         }
@@ -555,6 +620,7 @@ class StreamSessionService(
     }
 
     private fun stopControlSession() {
+        physicalMonitorStreams.clear()
         val session = controlSession ?: return
         controlSession = null
         heartbeatJob?.cancel()
@@ -572,6 +638,7 @@ class StreamSessionService(
     }
 
     private fun resetControlSession() {
+        physicalMonitorStreams.clear()
         heartbeatJob?.cancel()
         heartbeatJob = null
         val session = controlSession
@@ -685,6 +752,34 @@ class StreamSessionService(
     private fun syncTopology(session: ControlClient.ControlSession, status: String?) {
         val displays = session.listDisplays()
         val streams = session.listStreams()
+        val isMac = PhysicalMonitorTopology.isMac(displays)
+        if (isMac) {
+            val physicalById = displays.physical.associateBy { it.id }
+            val streamsById = streams.associateBy { it.streamId }
+            val panels = physicalMonitorStreams.entries.sortedBy { it.value }.mapNotNull { (id, slot) ->
+                if (slot !in 2..MAX_STREAMS) return@mapNotNull null
+                val display = physicalById[id]
+                // Never associate a reassigned slot with another display.
+                val stream = streamsById[slot]?.takeIf { it.displayId == id }
+                MonitorPanelState(
+                    streamId = slot, displayId = id,
+                    width = stream?.width?.takeIf { it > 0 } ?: display?.width ?: 0,
+                    height = stream?.height?.takeIf { it > 0 } ?: display?.height ?: 0,
+                    x = display?.x ?: 0, y = display?.y ?: 0,
+                    running = stream?.running ?: false, fps = stream?.fps ?: 0f,
+                    bitrateKbps = stream?.bitrateKbps ?: 0,
+                    lastError = stream?.lastError ?: if (display == null || !display.connected) "Physical display is no longer available." else null,
+                    isPhysical = true,
+                )
+            }
+            mutableState.update { current -> current.copy(
+                monitorPanels = panels, monitorMode = MonitorMode.Physical,
+                availablePhysicalMonitors = PhysicalMonitorTopology.available(displays, streams, physicalMonitorStreams).size,
+                topologyStatus = status,
+            ) }
+            reconcileExtraReceivers(mutableState.value.config)
+            return
+        }
         val streamsByDisplay = streams.associateBy { it.displayId }
         val streamsById = streams.associateBy { it.streamId }
         val panels = displays.virtual
@@ -716,6 +811,8 @@ class StreamSessionService(
         mutableState.update { current ->
             current.copy(
                 monitorPanels = panels,
+                monitorMode = MonitorMode.Virtual,
+                availablePhysicalMonitors = 0,
                 topologyStatus = status,
             )
         }
@@ -742,7 +839,8 @@ class StreamSessionService(
         session: ControlClient.ControlSession,
         displayId: String,
     ): String? {
-        val streamId = parseStreamIdFromDisplayId(displayId) ?: 1
+        val streamId = parseStreamIdFromDisplayId(displayId)?.takeIf { it in 2..MAX_STREAMS }
+            ?: throw IllegalArgumentException("An extra monitor stream ID is required.")
         val attached = session.listStreams().firstOrNull { it.displayId == displayId }
         if (attached?.running == true) {
             return "Monitor $displayId already running."
@@ -754,7 +852,7 @@ class StreamSessionService(
     }
 
     private fun stopMonitorByDisplay(session: ControlClient.ControlSession, displayId: String) {
-        val attached = session.listStreams().firstOrNull { it.displayId == displayId && it.running }
+        val attached = session.listStreams().firstOrNull { it.displayId == displayId && it.running && it.streamId in 2..MAX_STREAMS }
         if (attached != null) {
             session.stopStream(attached.streamId)
             if (session === controlSession) ownedStreams.stopped(attached.streamId)

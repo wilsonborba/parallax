@@ -82,6 +82,9 @@ class HostInteropTest {
             session = connected
             connected.ping()
             connected.startStream(1)
+            // A secondary capture is configured independently and must not take
+            // ownership of or interrupt stream 1.
+            connected.setStreamConfig(streamId = 2, displayId = ":$display")
             connected.startStream(2)
             fun receive(socket: DatagramSocket, streamId: Long) {
                 socket.soTimeout = 20_000
@@ -100,6 +103,11 @@ class HostInteropTest {
             }
             receive(sockets.first, 1)
             receive(sockets.second, 2)
+            connected.stopStream(2)
+            val afterStop = connected.listStreams()
+            assertTrue(afterStop.first { it.streamId == 1 }.running)
+            assertFalse(afterStop.first { it.streamId == 2 }.running)
+            receive(sockets.first, 1)
         } finally {
             session?.close()
             first?.close()
