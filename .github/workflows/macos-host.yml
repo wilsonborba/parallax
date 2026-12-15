@@ -113,6 +113,12 @@ jobs:
         with:
           path: host/target/release
           key: macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-${{ hashFiles('host/Cargo.toml', 'host/Cargo.lock', 'host/build.rs', 'host/src/**', 'proto/**') }}
+          restore-keys: |
+            macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-
+      - name: Remove cached application on a partial hit
+        if: steps.host-build-cache.outputs.cache-hit != 'true' && steps.host-build-cache.outputs.cache-matched-key != ''
+        working-directory: host
+        run: cargo clean -p host --release
       - name: Build host binaries
         working-directory: host
         run: |

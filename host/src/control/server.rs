@@ -1428,15 +1428,23 @@ mod lifecycle_tests {
     fn status_command_has_a_wall_clock_deadline() {
         let (mut client, server) = UnixStream::pair().unwrap();
         let socket = server.try_clone().unwrap();
+        // Queue a byte before starting the deadline so scheduler delays cannot
+        // make the first write race with the server closing the socket.
+        client.write_all(b"x").unwrap();
+        let started = Instant::now();
         let worker = thread::spawn(move || {
             let mut reader = std::io::BufReader::new(server);
             read_status_line(&mut reader, &socket, Duration::from_millis(250))
         });
-        for _ in 0..3 {
+        // The peer may close between writes as soon as the deadline expires.
+        for _ in 0..4 {
             thread::sleep(Duration::from_millis(75));
-            client.write_all(b"x").unwrap();
+            if client.write_all(b"x").is_err() {
+                break;
+            }
         }
         assert!(worker.join().unwrap().is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
