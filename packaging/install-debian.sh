@@ -3,6 +3,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/host/target}"
+if [[ "$TARGET_DIR" != /* ]]; then TARGET_DIR="$PWD/$TARGET_DIR"; fi
 
 APP_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/parallax"
 BIN_DIR="$APP_HOME/bin"
@@ -33,6 +35,7 @@ install_apt_packages() {
     ca-certificates
     clang
     libclang-dev
+    libssl-dev
     libx11-dev
     libxext-dev
     libxfixes-dev
@@ -103,8 +106,8 @@ install_files() {
   mkdir -p "$BIN_DIR" "$LOCAL_BIN" "$DESKTOP_DIR" "$ICON_DIR" "$SYSTEMD_USER_DIR"
 
   install -m 0644 "$REPO_ROOT/packaging/usb.py" "$BIN_DIR/usb.py"
-  install -m 0755 "$REPO_ROOT/host/target/release/prlx-hostd" "$BIN_DIR/prlx-hostd"
-  install -m 0755 "$REPO_ROOT/host/target/release/prlx-host-ui" "$BIN_DIR/prlx-host-ui"
+  install -m 0755 "$TARGET_DIR/release/prlx-hostd" "$BIN_DIR/prlx-hostd"
+  install -m 0755 "$TARGET_DIR/release/prlx-host-ui" "$BIN_DIR/prlx-host-ui"
   install -m 0755 "$REPO_ROOT/packaging/templates/parallax-wrapper.sh" "$LOCAL_BIN/parallax"
   sed "s|^ExecStart=.*|ExecStart=\"$BIN_DIR/prlx-hostd\"|" "$REPO_ROOT/packaging/prlx-hostd.service" > "$SYSTEMD_USER_DIR/prlx-hostd.service"
   install -m 0644 "$REPO_ROOT/packaging/templates/parallax.desktop" "$DESKTOP_DIR/parallax.desktop"

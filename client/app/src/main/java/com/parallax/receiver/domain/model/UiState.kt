@@ -11,5 +11,6 @@ data class UiState(
     val topologyStatus: String? = null,
     val statsOverlayEnabled: Boolean = false,
     val receiverRunning: Boolean = false,
+    val receiverStats: Map<Int, ReceiverStats> = emptyMap(),
     val debugLogs: List<String> = emptyList(),
 )

@@ -9,6 +9,7 @@ use std::sync::{
 
 use host::cli::{CliAction, CliConfig};
 use host::control;
+use host::core::logging;
 use host::display;
 
 #[cfg(target_os = "linux")]
@@ -71,17 +72,26 @@ fn main() {
             Err(err) => eprintln!("Failed to disable virtual display: {err}"),
         },
         CliAction::Run(config) => {
-            println!("Starting prlx-hostd with config: {config:?}");
+            logging::info(
+                "hostd",
+                format!("Starting prlx-hostd; prefer_vaapi={}", config.prefer_vaapi),
+            );
             #[cfg(target_os = "linux")]
             configure_graphics_env(&config.display);
 
             match display::apply_persisted_virtual_displays() {
                 Ok(applied) if !applied.is_empty() => {
-                    println!("Applied persisted virtual displays: {}", applied.join(", "));
+                    logging::info(
+                        "hostd",
+                        format!("Applied persisted virtual displays: {}", applied.join(", ")),
+                    );
                 }
                 Ok(_) => {}
                 Err(err) => {
-                    eprintln!("Warning: failed to apply persisted virtual displays: {err}");
+                    logging::warn(
+                        "hostd",
+                        format!("Failed to apply persisted virtual displays: {err}"),
+                    );
                 }
             }
 
@@ -90,7 +100,7 @@ fn main() {
             if let Err(err) = ctrlc::set_handler(move || {
                 handler_flag.store(false, Ordering::Relaxed);
             }) {
-                eprintln!("Failed to install signal handler: {err}");
+                logging::error("hostd", format!("Failed to install signal handler: {err}"));
             }
 
             let control_config = control::server::ControlConfig {
@@ -105,7 +115,7 @@ fn main() {
             };
 
             if let Err(error) = control::server::run_with_shutdown(control_config, running) {
-                eprintln!("Control server error: {error}");
+                logging::error("hostd", format!("Control server error: {error}"));
                 std::process::exit(1);
             }
         }

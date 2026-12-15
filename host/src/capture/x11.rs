@@ -119,23 +119,35 @@ pub fn init(config: X11CaptureConfig) -> Result<X11Capture, String> {
         cursor_capture: CursorCapture::Disabled,
     };
 
-    println!(
-        "Configuring X11 capture for target {} on {} at {}x{}+{}+{}",
-        target_label, x_display, width, height, capture_x, capture_y
+    crate::core::logging::info(
+        "capture",
+        format!(
+            "Configuring X11 capture for target {} on {} at {}x{}+{}+{}",
+            target_label, x_display, width, height, capture_x, capture_y
+        ),
     );
 
     if unsafe { xshm::XShmQueryExtension(display) } != 0 {
         match capture.init_shm() {
             Ok(()) => {
                 capture.use_xshm = true;
-                println!("XShm extension detected; using shared-memory capture.");
+                crate::core::logging::info(
+                    "capture",
+                    format!("XShm extension detected; using shared-memory capture."),
+                );
             }
             Err(err) => {
-                eprintln!("XShm initialization failed: {err}. Falling back to XGetImage.");
+                crate::core::logging::warn(
+                    "capture",
+                    format!("XShm initialization failed: {err}. Falling back to XGetImage."),
+                );
             }
         }
     } else {
-        println!("XShm extension unavailable; using XGetImage fallback.");
+        crate::core::logging::info(
+            "capture",
+            format!("XShm extension unavailable; using XGetImage fallback."),
+        );
     }
 
     let mut xfixes_event_base = 0;
@@ -153,11 +165,22 @@ pub fn init(config: X11CaptureConfig) -> Result<X11Capture, String> {
 
     if xfixes_supported {
         capture.cursor_capture = CursorCapture::XFixes;
-        println!("XFixes cursor capture enabled; compositing cursor into frames.");
+        crate::core::logging::info(
+            "capture",
+            format!("XFixes cursor capture enabled; compositing cursor into frames."),
+        );
     } else if xrender_supported {
-        println!("XRender extension detected but XFixes is unavailable; cursor capture disabled.");
+        crate::core::logging::info(
+            "capture",
+            format!(
+                "XRender extension detected but XFixes is unavailable; cursor capture disabled."
+            ),
+        );
     } else {
-        println!("No XFixes/XRender cursor support detected; cursor capture disabled.");
+        crate::core::logging::info(
+            "capture",
+            format!("No XFixes/XRender cursor support detected; cursor capture disabled."),
+        );
     }
 
     Ok(capture)
@@ -220,8 +243,11 @@ impl X11Capture {
             let failed = status == 0 || X11_SHM_ERROR.load(Ordering::SeqCst);
             drop(guard);
             if failed {
-                eprintln!(
-                    "XShmGetImage failed (BadShmSeg or X error). Disabling XShm and falling back to XGetImage."
+                crate::core::logging::warn(
+                    "capture",
+                    format!(
+                        "XShmGetImage failed (BadShmSeg or X error). Disabling XShm and falling back to XGetImage."
+                    ),
                 );
                 self.disable_xshm();
                 return self.capture_frame(); // retry once using XGetImage
@@ -257,7 +283,7 @@ impl X11Capture {
         };
 
         if image.is_null() {
-            eprintln!("XGetImage returned null.");
+            crate::core::logging::warn("capture", format!("XGetImage returned null."));
             return Err("Failed to capture frame with XGetImage".to_string());
         }
 
@@ -399,7 +425,10 @@ impl X11Capture {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            println!("Compositing XFixes cursor image into captured frames.");
+            crate::core::logging::info(
+                "capture",
+                format!("Compositing XFixes cursor image into captured frames."),
+            );
         }
 
         unsafe {

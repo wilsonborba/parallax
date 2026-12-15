@@ -472,7 +472,8 @@ fn write_virtual_displays(displays: &[VirtualDisplay]) -> Result<(), String> {
 }
 
 fn virtual_config_path() -> Result<PathBuf, String> {
-    let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("Cannot locate the user configuration directory")?;

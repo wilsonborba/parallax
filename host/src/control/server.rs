@@ -5,22 +5,27 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::capture;
-use crate::control::protocol::{read_frame, write_frame};
+use crate::control::pacing::FramePacer;
+use crate::control::protocol::{Frame, MessageType, read_frame, write_frame};
+use crate::control::rate_limit::PairingLimiter;
 use crate::control::session::{DaemonState, DaemonStatus, Session, StreamCoordinator};
+use crate::core::logging;
 use crate::display;
 use crate::encode;
 use crate::net;
 use crate::stream;
+use crate::stream::secure::VideoSecurity;
 
 const DEFAULT_SOCKET_PATH: &str = "~/.local/share/prlx/prlx.sock";
 const SOCKET_ENV_VAR: &str = "PRLX_SOCKET_PATH";
 const MAX_STREAMS: u32 = 3;
+const PAIRED_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone)]
 pub struct StreamConfig {
@@ -40,7 +45,7 @@ pub struct ControlConfig {
 #[derive(Debug)]
 struct StreamingHandle {
     stop: Arc<AtomicBool>,
-    join: thread::JoinHandle<()>,
+    join: thread::JoinHandle<Result<(), String>>,
 }
 
 #[derive(Debug)]
@@ -60,7 +65,9 @@ struct StreamSlotMeta {
 struct StreamSlot {
     meta: StreamSlotMeta,
     target: Option<String>,
+    security: Option<Arc<VideoSecurity>>,
     handle: Option<StreamingHandle>,
+    stopping: bool,
     metrics: Arc<StreamMetrics>,
 }
 
@@ -78,6 +85,7 @@ struct StreamMetrics {
     height: AtomicU32,
     fps_x100: AtomicU32,
     bitrate_kbps: AtomicU32,
+    last_error: Mutex<Option<String>>,
 }
 
 impl StreamController {
@@ -95,7 +103,9 @@ impl StreamController {
                         prefer_vaapi: derived.prefer_vaapi,
                     },
                     target: None,
+                    security: None,
                     handle: None,
+                    stopping: false,
                     metrics: Arc::new(StreamMetrics::default()),
                 },
             );
@@ -125,7 +135,7 @@ impl StreamController {
             handle
                 .join
                 .join()
-                .map_err(|_| "stream thread panicked".to_string())?;
+                .map_err(|_| "stream thread panicked".to_string())??;
         }
 
         Ok(())
@@ -140,6 +150,49 @@ impl StreamController {
     }
 }
 
+impl StreamController {
+    fn stop_checked(
+        &self,
+        stream_id: u32,
+        security: Option<&Arc<VideoSecurity>>,
+    ) -> Result<(), String> {
+        let handle = {
+            let mut slots = self
+                .slots
+                .lock()
+                .map_err(|_| "stream lock poisoned".to_string())?;
+            let slot = slots.get_mut(&stream_id).ok_or("stream_id not found")?;
+            if let Some(security) = security {
+                if !slot
+                    .security
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, security))
+                {
+                    return Err("stream belongs to another control session".to_string());
+                }
+            }
+            if slot.stopping {
+                return Err("stream is stopping".to_string());
+            }
+            let handle = slot.handle.take().ok_or("stream not running")?;
+            slot.stopping = true;
+            handle
+        };
+        handle.stop.store(true, Ordering::Relaxed);
+        let result = handle
+            .join
+            .join()
+            .map_err(|_| "stream thread panicked".to_string())
+            .and_then(|v| v);
+        if let Ok(mut slots) = self.slots.lock() {
+            if let Some(slot) = slots.get_mut(&stream_id) {
+                slot.stopping = false;
+            }
+        }
+        result
+    }
+}
+
 impl StreamCoordinator for StreamController {
     fn start_stream(&self, stream_id: u32) -> Result<(), String> {
         let mut slots = self
@@ -150,6 +203,9 @@ impl StreamCoordinator for StreamController {
             .get_mut(&stream_id)
             .ok_or_else(|| "stream_id not found".to_string())?;
 
+        if slot.stopping {
+            return Err("stream is stopping".to_string());
+        }
         if slot.running() {
             return Ok(());
         }
@@ -162,6 +218,10 @@ impl StreamCoordinator for StreamController {
             return Err("no target configured; waiting for client".to_string());
         };
 
+        let security = slot
+            .security
+            .clone()
+            .ok_or("authenticated video session required")?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let config = StreamConfig {
@@ -173,58 +233,126 @@ impl StreamCoordinator for StreamController {
         slot.metrics.fps_x100.store(0, Ordering::Relaxed);
         slot.metrics.bitrate_kbps.store(0, Ordering::Relaxed);
         let metrics = Arc::clone(&slot.metrics);
+        if let Ok(mut error) = metrics.last_error.lock() {
+            *error = None;
+        }
 
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let join = thread::spawn(move || {
-            if let Err(err) = run_streaming(stream_id, config, thread_stop, metrics) {
-                eprintln!("Streaming loop exited for stream {stream_id}: {err}");
+            let result = run_streaming(
+                stream_id,
+                config,
+                thread_stop,
+                Arc::clone(&metrics),
+                security,
+                ready_tx.clone(),
+            );
+            metrics.fps_x100.store(0, Ordering::Relaxed);
+            metrics.bitrate_kbps.store(0, Ordering::Relaxed);
+            if let Err(err) = &result {
+                let _ = ready_tx.send(Err(err.clone()));
+                if let Ok(mut last_error) = metrics.last_error.lock() {
+                    *last_error = Some(err.clone());
+                }
+                logging::error("stream", format!("Stream {stream_id} failed: {err}"));
             }
+            result
         });
-
-        slot.handle = Some(StreamingHandle { stop, join });
-        Ok(())
+        slot.handle = Some(StreamingHandle {
+            stop: Arc::clone(&stop),
+            join,
+        });
+        match ready_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(err),
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed);
+                Err("stream worker did not initialize within 10 seconds".to_string())
+            }
+        }
     }
 
     fn stop_stream(&self, stream_id: u32) -> Result<(), String> {
-        let handle = {
+        self.stop_checked(stream_id, None)
+    }
+
+    fn stop_owned_stream(
+        &self,
+        stream_id: u32,
+        security: &Arc<VideoSecurity>,
+    ) -> Result<(), String> {
+        self.stop_checked(stream_id, Some(security))
+    }
+
+    fn activate_stream(
+        &self,
+        stream_id: u32,
+        target: Option<String>,
+        security: Arc<VideoSecurity>,
+    ) -> Result<(), String> {
+        let restart = {
             let mut slots = self
                 .slots
                 .lock()
                 .map_err(|_| "stream lock poisoned".to_string())?;
-            let slot = slots
-                .get_mut(&stream_id)
-                .ok_or_else(|| "stream_id not found".to_string())?;
-            slot.handle.take().ok_or("stream not running".to_string())?
+            let slot = slots.get_mut(&stream_id).ok_or("stream_id not found")?;
+            if slot.stopping {
+                return Err("stream is stopping".to_string());
+            }
+            if slot
+                .security
+                .as_ref()
+                .is_some_and(|owner| !Arc::ptr_eq(owner, &security))
+            {
+                return Err("stream belongs to another control session".to_string());
+            }
+            let changed = slot
+                .security
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &security))
+                || target
+                    .as_ref()
+                    .is_some_and(|target| slot.target.as_ref() != Some(target));
+            if let Some(target) = target {
+                slot.target = Some(target);
+            }
+            slot.security = Some(security);
+            changed && slot.running()
         };
-
-        handle.stop.store(true, Ordering::Relaxed);
-        handle
-            .join
-            .join()
-            .map_err(|_| "stream thread panicked".to_string())?;
+        if restart {
+            self.stop_stream(stream_id)?;
+        }
         Ok(())
     }
 
-    fn set_target(&self, target: String) -> Result<(), String> {
-        let mut to_restart = Vec::new();
-        {
-            let mut slots = self
-                .slots
-                .lock()
-                .map_err(|_| "target lock poisoned".to_string())?;
-            for (&stream_id, slot) in slots.iter_mut() {
-                let next_target = offset_port(&target, stream_id.saturating_sub(1));
-                let changed = slot.target.as_deref() != Some(next_target.as_str());
-                slot.target = Some(next_target);
-                if changed && slot.running() {
-                    to_restart.push(stream_id);
+    fn release_session(&self, security: &Arc<VideoSecurity>) {
+        let ids = match self.slots.lock() {
+            Ok(slots) => slots
+                .iter()
+                .filter_map(|(&id, slot)| {
+                    slot.security
+                        .as_ref()
+                        .filter(|owner| Arc::ptr_eq(owner, security))
+                        .map(|_| id)
+                })
+                .collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        for id in ids {
+            let _ = self.stop_checked(id, Some(security));
+            if let Ok(mut slots) = self.slots.lock() {
+                if let Some(slot) = slots.get_mut(&id) {
+                    if slot
+                        .security
+                        .as_ref()
+                        .is_some_and(|owner| Arc::ptr_eq(owner, security))
+                    {
+                        slot.security = None;
+                        slot.target = None;
+                    }
                 }
             }
         }
-        for stream_id in to_restart {
-            self.stop_stream(stream_id)?;
-            self.start_stream(stream_id)?;
-        }
-        Ok(())
     }
 
     fn list_streams(&self) -> Result<String, String> {
@@ -244,8 +372,16 @@ impl StreamCoordinator for StreamController {
             let fps_x100 = slot.metrics.fps_x100.load(Ordering::Relaxed);
             let bitrate_kbps = slot.metrics.bitrate_kbps.load(Ordering::Relaxed);
             let fps = format!("{}.{:02}", fps_x100 / 100, fps_x100 % 100);
+            let error = slot
+                .metrics
+                .last_error
+                .lock()
+                .ok()
+                .and_then(|v| v.clone())
+                .unwrap_or_default()
+                .replace([',', '\n', '\r'], " ");
             payload.push_str(&format!(
-                "{stream_id},{},{},{},{},{},{},{},{},{}\n",
+                "{stream_id},{},{},{},{},{},{},{},{},{},{}\n",
                 slot.meta.display,
                 slot.meta.bind_addr,
                 target,
@@ -254,7 +390,8 @@ impl StreamCoordinator for StreamController {
                 width,
                 height,
                 fps,
-                bitrate_kbps
+                bitrate_kbps,
+                error
             ));
         }
         Ok(payload)
@@ -263,6 +400,7 @@ impl StreamCoordinator for StreamController {
     fn set_stream_config(
         &self,
         stream_id: u32,
+        security: &Arc<VideoSecurity>,
         display: Option<String>,
         bind_addr: Option<String>,
         target_addr: Option<String>,
@@ -282,7 +420,16 @@ impl StreamCoordinator for StreamController {
             let slot = slots
                 .get_mut(&stream_id)
                 .ok_or_else(|| "stream_id not found".to_string())?;
+            if slot.stopping
+                || slot
+                    .security
+                    .as_ref()
+                    .is_some_and(|owner| !Arc::ptr_eq(owner, security))
+            {
+                return Err("stream belongs to another control session or is stopping".to_string());
+            }
 
+            slot.security.get_or_insert_with(|| Arc::clone(security));
             if let Some(v) = display {
                 if slot.meta.display != v {
                     slot.meta.display = v;
@@ -401,14 +548,25 @@ pub fn run_with_shutdown(config: ControlConfig, running: Arc<AtomicBool>) -> Res
     let control_addr = listener
         .local_addr()
         .map_err(|err| format!("Failed to read listener addr: {err}"))?;
-    println!("Control listener bound on {}", control_addr);
+    logging::info(
+        "control",
+        format!("Control listener ready on port {}", control_addr.port()),
+    );
 
+    let (tls_acceptor, fingerprint) = crate::control::tls::create_identity()?;
+    let tls_acceptor = Arc::new(tls_acceptor);
+    logging::info(
+        "control",
+        format!("Host certificate fingerprint: {fingerprint}"),
+    );
+    let active_connections = Arc::new(AtomicUsize::new(0));
+    let pairing_limiter = Arc::new(Mutex::new(PairingLimiter::default()));
     let stream_controller = Arc::new(StreamController::new(config.stream.clone()));
     let pairing_token = resolve_pairing_token(&config.pairing_token);
 
     let local_ip = resolve_local_ip().unwrap_or_else(|| "127.0.0.1".to_string());
     let mut qr_uri = format!("prlx://{}:{}", local_ip, control_addr.port());
-    let mut query_parts = Vec::new();
+    let mut query_parts = vec![format!("fingerprint={fingerprint}")];
     if let Some(stream_port) = parse_port(&config.stream.target_addr) {
         query_parts.push(format!("streamPort={stream_port}"));
     }
@@ -424,17 +582,23 @@ pub fn run_with_shutdown(config: ControlConfig, running: Arc<AtomicBool>) -> Res
         state: DaemonState::Waiting,
         pin: Some(pairing_token.clone()),
         qr_uri: Some(qr_uri),
+        authenticated_sessions: 0,
     }));
 
     // ✅ IMPORTANT: print the resolved socket path so you can verify it matches the UI.
     let socket_path = resolve_socket_path();
-    println!("Status socket path resolved to {:?}", socket_path);
+    logging::debug("control", "Resolved status socket path");
 
     let status_stream_controller = Arc::clone(&stream_controller);
     let status_state = Arc::clone(&daemon_status);
     let status_running = Arc::clone(&running);
 
     let status_listener = bind_status_socket(socket_path)?;
+    let version_addr = crate::version_http::start(Arc::clone(&running))?;
+    logging::info(
+        "version",
+        format!("Local version listener bound on {version_addr}"),
+    );
     thread::spawn(move || {
         if let Err(err) = run_status_socket(
             status_listener,
@@ -442,13 +606,24 @@ pub fn run_with_shutdown(config: ControlConfig, running: Arc<AtomicBool>) -> Res
             status_state,
             status_running,
         ) {
-            eprintln!("Status socket error: {err}");
+            logging::warn("control", format!("Status socket error: {err}"));
         }
     });
 
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer_addr)) => {
+                if active_connections
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                        (n < 16).then_some(n + 1)
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+                let active_connections = Arc::clone(&active_connections);
+                let pairing_limiter = Arc::clone(&pairing_limiter);
+                let tls_acceptor = Arc::clone(&tls_acceptor);
                 let pairing_token = pairing_token.clone();
                 let stream_controller = Arc::clone(&stream_controller);
                 let daemon_status = Arc::clone(&daemon_status);
@@ -456,40 +631,66 @@ pub fn run_with_shutdown(config: ControlConfig, running: Arc<AtomicBool>) -> Res
                 thread::spawn(move || {
                     if let Err(err) = handle_client(
                         stream,
+                        tls_acceptor,
                         pairing_token,
                         stream_controller,
                         daemon_status,
+                        pairing_limiter,
                         peer_addr,
                         default_port,
                     ) {
-                        eprintln!("Control session error: {err}");
+                        logging::warn("control", format!("Control session error: {err}"));
                     }
+                    active_connections.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(200));
             }
             Err(err) => {
-                eprintln!("Control accept failed: {err}");
+                logging::warn("control", format!("Control accept failed: {err}"));
                 thread::sleep(Duration::from_millis(200));
             }
         }
     }
 
-    println!("Shutting down control server");
+    logging::info("control", "Shutting down control server");
     stream_controller.shutdown()?;
     Ok(())
 }
 
 fn handle_client(
-    mut stream: TcpStream,
+    stream: TcpStream,
+    tls_acceptor: Arc<openssl::ssl::SslAcceptor>,
     pairing_token: String,
     stream_controller: Arc<StreamController>,
     daemon_status: Arc<Mutex<DaemonStatus>>,
+    pairing_limiter: Arc<Mutex<PairingLimiter>>,
     client_addr: SocketAddr,
     default_target_port: Option<u16>,
 ) -> Result<(), String> {
-    eprintln!("[control] session opened from {}", client_addr);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(15)))
+        .map_err(|e| e.to_string())?;
+    // A wall-clock deadline also defeats peers that send one byte per timeout.
+    let guard_socket = stream.try_clone().map_err(|e| e.to_string())?;
+    let (handshake_done, guard_wait) = std::sync::mpsc::channel::<()>();
+    thread::spawn(move || {
+        if matches!(
+            guard_wait.recv_timeout(Duration::from_secs(20)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            let _ = guard_socket.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    let mut handshake_done = Some(handshake_done);
+    let mut stream = tls_acceptor
+        .accept(stream)
+        .map_err(|_| "TLS handshake failed (incompatible or untrusted peer)".to_string())?;
+    logging::debug("control", "TLS session opened");
     let mut session = Session::new(
         pairing_token,
         stream_controller,
@@ -502,16 +703,54 @@ fn handle_client(
         let frame = match read_frame(&mut stream)? {
             Some(frame) => frame,
             None => {
-                eprintln!("[control] session closed by peer {}", client_addr);
+                logging::debug("control", "Control session closed by peer");
                 return Ok(());
             }
         };
 
+        if frame.message_type == MessageType::PairRequest && !session.is_paired() {
+            let allowed = pairing_limiter
+                .lock()
+                .map_err(|_| "pairing limiter unavailable")?
+                .allow(client_addr.ip(), Instant::now());
+            if !allowed {
+                write_frame(
+                    &mut stream,
+                    &Frame::new(
+                        MessageType::PairReject,
+                        b"Pairing temporarily rate limited; retry later".to_vec(),
+                    ),
+                )?;
+                logging::warn("control", "Pairing temporarily rate limited");
+                return Ok(());
+            }
+        }
         let responses = session.handle_frame(frame);
+        if session.is_paired() {
+            if let Some(done) = handshake_done.take() {
+                if let Ok(mut limiter) = pairing_limiter.lock() {
+                    limiter.success(client_addr.ip());
+                }
+                let _ = done.send(());
+                set_paired_read_timeout(stream.get_ref(), PAIRED_IDLE_TIMEOUT)?;
+            }
+        }
+        let rejected = responses.iter().any(|response| {
+            response.message_type == crate::control::protocol::MessageType::PairReject
+        });
         for response in responses {
             write_frame(&mut stream, &response)?;
         }
+        if rejected {
+            return Ok(());
+        }
     }
+}
+
+fn set_paired_read_timeout(stream: &TcpStream, timeout: Duration) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|error| error.to_string())
 }
 
 fn run_streaming(
@@ -519,10 +758,12 @@ fn run_streaming(
     config: StreamConfig,
     stop: Arc<AtomicBool>,
     metrics: Arc<StreamMetrics>,
+    security: Arc<VideoSecurity>,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
-    println!(
-        "Starting streaming pipeline stream_id={} target={}",
-        stream_id, config.target_addr
+    logging::info(
+        "stream",
+        format!("Starting streaming pipeline stream_id={stream_id}"),
     );
 
     let capture = capture::open(&config.display)
@@ -536,13 +777,11 @@ fn run_streaming(
     let streamer = stream::udp::init(stream::udp::UdpConfig {
         bind_addr: config.bind_addr.clone(),
         target_addr: config.target_addr.clone(),
+        security,
     })
     .map_err(|err| format!("Failed to initialize UDP streamer: {err}"))?;
 
-    println!(
-        "Pipeline ready: capture={:?}, encoder={:?}, stream={:?}",
-        capture, encoder, streamer
-    );
+    logging::info("stream", format!("Pipeline ready stream_id={stream_id}"));
 
     let mut capture = capture;
     let mut encoder = encoder;
@@ -552,8 +791,19 @@ fn run_streaming(
     let mut window_frames: u64 = 0;
     let mut window_bytes: u64 = 0;
     let mut window_start = Instant::now();
+    let mut age_total = Duration::ZERO;
+    let mut age_max = Duration::ZERO;
+    let mut skipped_slots = 0u64;
+    let mut pacer = FramePacer::new(60);
 
     while !stop.load(Ordering::Relaxed) {
+        let delay = pacer.delay(Instant::now());
+        if !delay.is_zero() {
+            // Keep shutdown responsive without buffering frames while waiting.
+            thread::sleep(delay.min(Duration::from_millis(10)));
+            continue;
+        }
+        let captured_at = Instant::now();
         let (pixels, width, height) = capture.next_frame()?;
 
         let raw_frame =
@@ -564,11 +814,13 @@ fn run_streaming(
         let encoded_frame = match encoder.encode_frame(&raw_frame) {
             Ok(frame) => frame,
             Err(error) => {
-                eprintln!("Encode error: {error}");
-                continue;
+                return Err(format!("Encode error: {error}"));
             }
         };
 
+        if frame_counter == 0 {
+            let _ = ready.send(Ok(()));
+        }
         let encoded_size = encoded_frame.data.len() as u64;
         let packets = net::packetize_frame(stream_id, &encoded_frame);
         for packet in &packets {
@@ -576,11 +828,15 @@ fn run_streaming(
                 break;
             }
             if let Err(error) = streamer.send_packet(packet) {
-                eprintln!("UDP send error: {error}");
-                break;
+                return Err(format!("UDP send error: {error}"));
             }
         }
 
+        let completed_at = Instant::now();
+        let age = completed_at.duration_since(captured_at);
+        age_total += age;
+        age_max = age_max.max(age);
+        skipped_slots += pacer.advance(completed_at);
         frame_counter += 1;
         packet_counter += packets.len() as u64;
         bytes_counter += encoded_size;
@@ -594,21 +850,39 @@ fn run_streaming(
             let bitrate_kbps = (((window_bytes as f64 * 8.0) / elapsed_secs) / 1000.0) as u32;
             metrics.fps_x100.store(fps_x100, Ordering::Relaxed);
             metrics.bitrate_kbps.store(bitrate_kbps, Ordering::Relaxed);
+            logging::info(
+                "stream",
+                format!(
+                    "stream_id={stream_id} fps={:.2} frame_age_avg_ms={:.2} frame_age_max_ms={:.2} skipped_deadlines={skipped_slots}",
+                    window_frames as f64 / elapsed_secs,
+                    age_total.as_secs_f64() * 1000.0 / window_frames as f64,
+                    age_max.as_secs_f64() * 1000.0,
+                ),
+            );
+            age_total = Duration::ZERO;
+            age_max = Duration::ZERO;
+            skipped_slots = 0;
             window_frames = 0;
             window_bytes = 0;
             window_start = Instant::now();
         }
 
         if frame_counter % 60 == 0 {
-            println!(
-                "Streaming progress stream_id={stream_id}: frames_sent={frame_counter}, packets_sent={packet_counter}, bytes_sent={bytes_counter}"
+            logging::debug(
+                "stream",
+                format!(
+                    "stream_id={stream_id} frames_sent={frame_counter} packets_sent={packet_counter} bytes_sent={bytes_counter}"
+                ),
             );
         }
     }
 
     metrics.fps_x100.store(0, Ordering::Relaxed);
     metrics.bitrate_kbps.store(0, Ordering::Relaxed);
-    println!("Streaming loop stopped stream_id={stream_id}");
+    logging::info(
+        "stream",
+        format!("Streaming loop stopped stream_id={stream_id}"),
+    );
     Ok(())
 }
 
@@ -651,7 +925,7 @@ fn bind_status_socket(path: PathBuf) -> Result<UnixListener, String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| e.to_string())?;
-    println!("Status socket bound on {:?}", path);
+    logging::info("control", "Status socket ready");
 
     Ok(listener)
 }
@@ -669,7 +943,7 @@ fn run_status_socket(
                 let status = Arc::clone(&daemon_status);
                 thread::spawn(move || {
                     if let Err(err) = handle_status_client(stream, controller, status) {
-                        eprintln!("Status client error: {err}");
+                        logging::warn("control", format!("Status client error: {err}"));
                     }
                 });
             }
@@ -702,6 +976,9 @@ fn handle_status_client(
 
         let line = buffer.trim();
         match line {
+            "version" => {
+                writeln!(stream, "{}", crate::version::json()).map_err(|err| err.to_string())?;
+            }
             "status" => {
                 sync_status_state_with_streams(&stream_controller, &daemon_status);
                 let status = daemon_status
@@ -711,7 +988,7 @@ fn handle_status_client(
             }
             "start" => {
                 if let Err(err) = stream_controller.start_stream(1) {
-                    eprintln!("Status socket start failed: {err}");
+                    logging::warn("control", format!("Status socket start failed: {err}"));
                 }
                 sync_status_state_with_streams(&stream_controller, &daemon_status);
                 let status = daemon_status
@@ -725,7 +1002,10 @@ fn handle_status_client(
                     .and_then(|v| v.parse::<u32>().ok())
                     .unwrap_or(1);
                 if let Err(err) = stream_controller.start_stream(stream_id) {
-                    eprintln!("Status socket start {stream_id} failed: {err}");
+                    logging::warn(
+                        "control",
+                        format!("Status socket start {stream_id} failed: {err}"),
+                    );
                 }
                 sync_status_state_with_streams(&stream_controller, &daemon_status);
                 let status = daemon_status
@@ -735,7 +1015,7 @@ fn handle_status_client(
             }
             "stop" => {
                 if let Err(err) = stream_controller.stop_stream(1) {
-                    eprintln!("Status socket stop failed: {err}");
+                    logging::warn("control", format!("Status socket stop failed: {err}"));
                 }
                 sync_status_state_with_streams(&stream_controller, &daemon_status);
                 let status = daemon_status
@@ -749,7 +1029,10 @@ fn handle_status_client(
                     .and_then(|v| v.parse::<u32>().ok())
                     .unwrap_or(1);
                 if let Err(err) = stream_controller.stop_stream(stream_id) {
-                    eprintln!("Status socket stop {stream_id} failed: {err}");
+                    logging::warn(
+                        "control",
+                        format!("Status socket stop {stream_id} failed: {err}"),
+                    );
                 }
                 sync_status_state_with_streams(&stream_controller, &daemon_status);
                 let status = daemon_status
@@ -779,15 +1062,20 @@ fn sync_status_state_with_streams(
     let running = match stream_controller.any_running() {
         Ok(v) => v,
         Err(err) => {
-            eprintln!("Failed to inspect running streams: {err}");
+            logging::warn(
+                "control",
+                format!("Failed to inspect running streams: {err}"),
+            );
             return;
         }
     };
     if let Ok(mut status) = daemon_status.lock() {
         status.state = if running {
             DaemonState::Streaming
-        } else {
+        } else if status.authenticated_sessions > 0 {
             DaemonState::Connected
+        } else {
+            DaemonState::Waiting
         };
     }
 }
@@ -887,4 +1175,131 @@ fn resolve_socket_path() -> PathBuf {
     let candidate =
         std::env::var(SOCKET_ENV_VAR).unwrap_or_else(|_| DEFAULT_SOCKET_PATH.to_string());
     expand_socket_path(&candidate)
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    fn controller() -> StreamController {
+        StreamController::new(StreamConfig {
+            display: ":invalid".into(),
+            bind_addr: "127.0.0.1:0".into(),
+            target_addr: "127.0.0.1:5000".into(),
+            prefer_vaapi: false,
+        })
+    }
+
+    fn install_worker(controller: &StreamController, id: u32, owner: Arc<VideoSecurity>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let join = thread::spawn(move || {
+            while !worker_stop.load(Ordering::Relaxed) {
+                thread::yield_now();
+            }
+            Ok(())
+        });
+        let mut slots = controller.slots.lock().unwrap();
+        let slot = slots.get_mut(&id).unwrap();
+        slot.security = Some(owner);
+        slot.handle = Some(StreamingHandle { stop, join });
+    }
+
+    #[test]
+    fn paired_connection_times_out_when_peer_is_silent() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        set_paired_read_timeout(&server, Duration::from_millis(25)).unwrap();
+        let error = server.read(&mut [0u8; 1]).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+    }
+
+    #[test]
+    fn status_poll_tracks_authentication_and_live_workers() {
+        let controller = controller();
+        let status = Arc::new(Mutex::new(DaemonStatus {
+            state: DaemonState::Waiting,
+            pin: None,
+            qr_uri: None,
+            authenticated_sessions: 0,
+        }));
+        sync_status_state_with_streams(&controller, &status);
+        assert_eq!(status.lock().unwrap().state, DaemonState::Waiting);
+        status.lock().unwrap().authenticated_sessions = 2;
+        sync_status_state_with_streams(&controller, &status);
+        assert_eq!(status.lock().unwrap().state, DaemonState::Connected);
+        let owner = Arc::new(VideoSecurity::new([1; 32]));
+        install_worker(&controller, 1, Arc::clone(&owner));
+        sync_status_state_with_streams(&controller, &status);
+        assert_eq!(status.lock().unwrap().state, DaemonState::Streaming);
+        controller.release_session(&owner);
+        status.lock().unwrap().authenticated_sessions = 1;
+        sync_status_state_with_streams(&controller, &status);
+        assert_eq!(status.lock().unwrap().state, DaemonState::Connected);
+        status.lock().unwrap().authenticated_sessions = 0;
+        sync_status_state_with_streams(&controller, &status);
+        assert_eq!(status.lock().unwrap().state, DaemonState::Waiting);
+    }
+
+    #[test]
+    fn reservation_prevents_concurrent_owner_takeover_and_reconfiguration() {
+        let controller = controller();
+        let first = Arc::new(VideoSecurity::new([1; 32]));
+        let second = Arc::new(VideoSecurity::new([2; 32]));
+        controller
+            .activate_stream(1, None, Arc::clone(&first))
+            .unwrap();
+        assert!(
+            controller
+                .activate_stream(1, None, Arc::clone(&second))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_stream_config(1, &second, None, None, Some("127.0.0.1:6000".into()), None)
+                .is_err()
+        );
+        controller.release_session(&first);
+        controller
+            .activate_stream(1, None, Arc::clone(&second))
+            .unwrap();
+        controller.release_session(&second);
+    }
+
+    #[test]
+    fn last_worker_error_is_visible_in_stream_status() {
+        let controller = controller();
+        let slots = controller.slots.lock().unwrap();
+        *slots[&1].metrics.last_error.lock().unwrap() = Some("capture failed".into());
+        drop(slots);
+        assert!(
+            controller
+                .list_streams()
+                .unwrap()
+                .contains("capture failed")
+        );
+    }
+
+    #[test]
+    fn disconnect_and_stop_only_affect_owned_workers() {
+        let controller = controller();
+        let first = Arc::new(VideoSecurity::new([1; 32]));
+        let second = Arc::new(VideoSecurity::new([2; 32]));
+        let observer = Arc::new(VideoSecurity::new([3; 32]));
+        install_worker(&controller, 1, Arc::clone(&first));
+        install_worker(&controller, 2, Arc::clone(&second));
+        controller.release_session(&observer);
+        assert!(controller.stop_owned_stream(1, &second).is_err());
+        controller.release_session(&first);
+        let slots = controller.slots.lock().unwrap();
+        assert!(!slots.get(&1).unwrap().running());
+        assert!(slots.get(&2).unwrap().running());
+        drop(slots);
+        controller.release_session(&second);
+    }
 }

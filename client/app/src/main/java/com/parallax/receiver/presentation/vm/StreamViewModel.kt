@@ -75,7 +75,7 @@ class StreamViewModel(
     fun onQrPayloadScanned(payload: String) {
         val endpoint = QrParser.parse(payload)
         if (endpoint == null) {
-            logger.warn(TAG, "Unsupported QR payload", mapOf("payload" to payload))
+            logger.warn(TAG, "Unsupported QR payload", emptyMap())
             _uiEvents.tryEmit(StreamUiEvent.ShowMessage(UNSUPPORTED_QR_MESSAGE))
             return
         }
@@ -148,7 +148,7 @@ class StreamViewModel(
 
     companion object {
         private const val TAG = "StreamViewModel"
-        private const val UNSUPPORTED_QR_MESSAGE = "Unsupported QR code. Expected prlx://host:port."
+        private const val UNSUPPORTED_QR_MESSAGE = "Unsupported QR code. Scan a current secure host QR code."
         private fun buildQrSuccessMessage(endpoint: com.parallax.receiver.core.qr.QrEndpoint): String {
             val portSuffix = if (endpoint.streamPort == null) {
                 "Control port set to ${endpoint.controlPort}."

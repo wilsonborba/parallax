@@ -225,7 +225,7 @@ impl eframe::App for HostUiApp {
                                 .color(palette.text),
                         );
                         ui.label(
-                            RichText::new("Local streaming host control panel")
+                            RichText::new(host::version::label())
                                 .size(13.0)
                                 .color(palette.subtle_text),
                         );
@@ -367,6 +367,24 @@ impl eframe::App for HostUiApp {
                                 .color(palette.text),
                         );
 
+                        if let Some(fingerprint) = self
+                            .status
+                            .qr_uri
+                            .as_deref()
+                            .and_then(|uri| uri.split("fingerprint=").nth(1))
+                            .and_then(|value| value.split('&').next())
+                        {
+                            ui.label(
+                                RichText::new("Manual / USB fingerprint (enter after PIN and /)")
+                                    .size(13.0),
+                            );
+                            ui.label(
+                                RichText::new(fingerprint)
+                                    .monospace()
+                                    .strong()
+                                    .size(18.0),
+                            );
+                        }
                         ui.add_space(SECTION_GAP);
 
                         ui.label(

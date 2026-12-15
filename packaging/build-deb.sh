@@ -3,7 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DIST_DIR="$REPO_ROOT/dist"
+TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/host/target}"
+if [[ "$TARGET_DIR" != /* ]]; then TARGET_DIR="$PWD/$TARGET_DIR"; fi
+DIST_DIR="${PARALLAX_DIST_DIR:-$REPO_ROOT/dist}"
 SKIP_DEPS=0
 RUN_LINTIAN=0
 
@@ -28,6 +30,7 @@ install_apt_packages() {
     ca-certificates
     clang
     libclang-dev
+    libssl-dev
     libx11-dev
     libxext-dev
     libxfixes-dev
@@ -107,7 +110,7 @@ write_control() {
   local arch="$3"
   local shlibs
   shlibs="$(cd "$(dirname "$control_path")/../.." && dpkg-shlibdeps -O \
-    "$REPO_ROOT/host/target/release/prlx-hostd" "$REPO_ROOT/host/target/release/prlx-host-ui")"
+    "$TARGET_DIR/release/prlx-hostd" "$TARGET_DIR/release/prlx-host-ui")"
   [[ "$shlibs" == shlibs:Depends=* ]] || fail "Cannot identify binary dependencies"
   cat > "$control_path" <<CONTROL
 Package: parallax-host
@@ -173,8 +176,8 @@ stage_package_tree() {
 
   install -m 0644 "$REPO_ROOT/packaging/usb.py" "$pkg_root/usr/lib/parallax/usb.py"
   install -m 0755 "$REPO_ROOT/packaging/templates/parallax-wrapper-system.sh" "$pkg_root/usr/bin/parallax"
-  install -m 0755 "$REPO_ROOT/host/target/release/prlx-hostd" "$pkg_root/usr/lib/parallax/prlx-hostd"
-  install -m 0755 "$REPO_ROOT/host/target/release/prlx-host-ui" "$pkg_root/usr/lib/parallax/prlx-host-ui"
+  install -m 0755 "$TARGET_DIR/release/prlx-hostd" "$pkg_root/usr/lib/parallax/prlx-hostd"
+  install -m 0755 "$TARGET_DIR/release/prlx-host-ui" "$pkg_root/usr/lib/parallax/prlx-host-ui"
   install -m 0644 "$REPO_ROOT/packaging/prlx-hostd.service" "$pkg_root/usr/lib/systemd/user/prlx-hostd.service"
   install -m 0644 "$REPO_ROOT/packaging/templates/parallax.desktop" "$pkg_root/usr/share/applications/parallax.desktop"
   install -m 0644 "$REPO_ROOT/packaging/assets/parallax.svg" "$pkg_root/usr/share/icons/hicolor/scalable/apps/parallax.svg"

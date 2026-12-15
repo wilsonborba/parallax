@@ -14,6 +14,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import com.parallax.receiver.BuildConfig
+import com.parallax.receiver.core.config.buildLabel
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -242,6 +244,16 @@ fun StreamScreen(
                             .padding(spacing.medium),
                         visible = statsEnabled && statusHandleVisible && !controlsVisible,
                     )
+                    if (statsEnabled && !controlsVisible) {
+                        uiState.receiverStats[windowStreamId]?.let { stats ->
+                            Text(
+                                text = "Stream $windowStreamId · first frame ${stats.firstFrameMs?.let { "${it}ms" } ?: "waiting"} · dropped ${stats.droppedPackets} · incomplete ${stats.incompleteFrames}",
+                                modifier = Modifier.align(Alignment.BottomStart).padding(spacing.medium),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                     CornerRevealArea(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -470,6 +482,11 @@ private fun ControlsPanel(
                 onScaleChanged = onScaleChanged,
             )
             DebugConsole(logs = uiState.debugLogs)
+            Text(
+                text = buildLabel(BuildConfig.VERSION_NAME, BuildConfig.DEPLOYED_AT),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
     if (showScanner && showMonitorControls) {
@@ -702,7 +719,7 @@ private fun MonitorControls(
 private fun buildMonitorLine(panel: MonitorPanelState): String {
     val state = if (panel.running) "running" else "stopped"
     val base = "${panel.displayId} • ${panel.width}x${panel.height} @ ${panel.x},${panel.y} • $state"
-    if (!panel.running) return base
+    if (!panel.running) return panel.lastError?.let { "$base • $it" } ?: base
     val fps = String.format("%.2f", panel.fps)
     val bitrate = panel.bitrateKbps
     return "$base • ${fps}fps • ${bitrate}kbps"
@@ -757,7 +774,7 @@ private fun ConnectionSettings(
             }
         }
         Text(
-            text = "Step 2: Enter the PIN shown on the host.",
+            text = "Step 2: Scan the secure QR, or enter PIN/fingerprint shown on the host.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -767,7 +784,7 @@ private fun ConnectionSettings(
                 accessPinText = value
                 onAccessPinChanged(value)
             },
-            label = { Text("PIN / token") },
+            label = { Text("PIN/fingerprint") },
             singleLine = true,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),

@@ -8,7 +8,7 @@ channel.
 ## Why Parallax
 
 - **Low-latency streaming:** UDP transport with a minimal framing protocol for fast reassembly.
-- **Secure pairing:** A TCP control channel with a pairing token workflow.
+- **Secure pairing:** Fingerprint-pinned TLS control and authenticated encrypted video.
 - **Cross-device clients:** Current client work targets Android, with QR-based pairing.
 
 ## Architecture overview
@@ -59,7 +59,7 @@ Pass `--mode source` to build the package locally, or `--mode cargo` for a user-
 1. On Linux, install `adb` (Android SDK Platform Tools) and open Parallax Host.
 2. Enable developer mode and USB debugging on the headset. Connect a USB data cable and authorize the host.
 3. Run `parallax usb` on the host. Keep the command open during the session.
-4. In the receiver's connection settings, select **Use USB cable**, enter the host PIN, and start the stream.
+4. In the receiver's connection settings, select **Use USB cable**, scan the host QR or enter `PIN/fingerprint` using the 16-character fingerprint displayed on the host, and start the stream.
 5. To return to Wi-Fi, stop the stream, exit the cable command with Ctrl+C, and scan the host QR code.
 
 Control uses a reverse TCP tunnel. Each monitor has its own loopback video relay.
@@ -104,13 +104,13 @@ From the repo root:
 This creates a package in `dist/`, for example:
 
 ```bash
-dist/parallax-host_0.2.0_amd64.deb
+dist/parallax-host_0.3.0_amd64.deb
 ```
 
 Install it with:
 
 ```bash
-sudo apt install ./dist/parallax-host_0.2.0_amd64.deb
+sudo apt install ./dist/parallax-host_0.3.0_amd64.deb
 ```
 
 If dependencies are already installed, you can skip `apt` in the build step:
@@ -185,7 +185,7 @@ code from the host UI to connect.
 - `--target <ADDR>`: UDP target address for the client (default `127.0.0.1:5000`).
 - `--control-bind <ADDR>`: TCP control bind address (default `0.0.0.0:0`).
 - `--pairing-token <KEY>`: Token required for control sessions (default `auto`).
-- `--prefer-vaapi` / `--software`: Choose hardware vs. software H.264 encoding.
+- `--prefer-hardware` / `--software`: Prefer a supported hardware H.264 encoder or force libx264. Hardware initialization falls back to libx264 if unavailable; the chosen encoder appears in host logs. On Linux, NVENC is supported; on macOS, VideoToolbox is attempted. The older `--prefer-vaapi` option remains an alias, but VAAPI hardware-frame encoding is not implemented.
 
 ## Systemd user unit
 
@@ -216,3 +216,19 @@ journalctl --user -u prlx-hostd.service
 ## License
 
 This project is licensed under the terms of the MIT license. See [`LICENSE`](LICENSE).
+
+### Secure transport compatibility
+
+Update the host and headset together: older plaintext versions and old QR codes cannot connect to the secure protocol. Scan the current host QR, or enter the displayed PIN and 16-character certificate fingerprint as `PIN/fingerprint` for manual and USB connections. Verify the fingerprint directly on the host. A daemon restart creates a new identity, so scan or enter the new fingerprint again.
+
+
+Website releases are built with a single deployment timestamp shared by the footer
+and `version.json` (the version and build number come from `page/pubspec.yaml`):
+
+```sh
+export PARALLAX_DEPLOYED_AT="$(TZ=Asia/Bangkok date +%Y-%m-%dT%H:%M:%S%:z)"
+python3 page/scripts/build_release.py
+```
+
+Use the same `PARALLAX_DEPLOYED_AT` for Android and host release builds. Android
+release builds require this value; development builds display “Development”.

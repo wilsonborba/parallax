@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_URL="${PARALLAX_REPO_URL:-https://github.com/wilsonborba/parallax.git}"
-REPO_BRANCH="${PARALLAX_REPO_BRANCH:-v0.2.0}"
+REPO_BRANCH="${PARALLAX_REPO_BRANCH:-v0.3.0}"
 WORK_DIR="${PARALLAX_WORK_DIR:-$HOME/.local/share/parallax-installer}"
 SRC_DIR="$WORK_DIR/src"
 MODE="deb"
@@ -188,7 +188,7 @@ install_via_cargo() {
 
   say "Installing build dependencies (apt) for cargo mode..."
   $SUDO apt-get install -y \
-    build-essential pkg-config clang libclang-dev \
+    build-essential pkg-config clang libclang-dev libssl-dev \
     libx11-dev libxext-dev libxfixes-dev libxrender-dev \
     libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
     desktop-file-utils x11-xserver-utils libgl1 libegl1 libgl1-mesa-dri \
@@ -243,13 +243,13 @@ main() {
   # Prefer the published binary on the distribution used to build it.
   source /etc/os-release
   if [[ "$MODE" == deb && "$ID" == debian && "${VERSION_ID:-}" == 13 &&
-        "$(dpkg --print-architecture)" == amd64 && "$REPO_BRANCH" == v0.2.0 &&
+        "$(dpkg --print-architecture)" == amd64 && ( "$REPO_BRANCH" == v0.3.0 || "$REPO_BRANCH" == v0.2.0 ) &&
         -z "${PARALLAX_REPO_URL:-}" ]]; then
     local stage base file
     stage="$(mktemp -d)"
     trap "rm -rf -- '$stage'" EXIT
     base="https://github.com/wilsonborba/parallax/releases/download/$REPO_BRANCH"
-    file="parallax-host_0.2.0_amd64.deb"
+    file="parallax-host_${REPO_BRANCH#v}_amd64.deb"
     curl -fLsS "$base/$file" -o "$stage/$file"
     curl -fLsS "$base/$file.sha256" -o "$stage/$file.sha256"
     (cd "$stage" && sha256sum -c "$file.sha256")

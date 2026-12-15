@@ -1,10 +1,11 @@
 [package]
 name = "host"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
 libc = "0.2"
+openssl = "0.10"
 ffmpeg-next = { version = "8", default-features = false, features = [
   "codec",
   "format",
