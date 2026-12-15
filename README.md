@@ -96,8 +96,9 @@ are provided in the release's `parallax-macos-intel-sources.tar.gz` archive. The
 does not install a package manager.
 
 Grant **Screen Recording** permission in macOS System Settings to Terminal or the
-process launching the host. The macOS backend captures one existing display at 1280×720;
-virtual monitor creation requires Linux/X11. The macOS preview is experimental and is
+process launching the host. The macOS backend captures each selected active physical display at 1280×720;
+extended displays are distinct, while mirrored displays share a source. Virtual monitor
+creation remains a separate Linux/X11 feature. The macOS preview is experimental and is
 not Developer ID signed or notarized. Physical capture must still be validated on the
 specific Mac.
 
