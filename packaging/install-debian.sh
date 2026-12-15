@@ -41,6 +41,17 @@ install_apt_packages() {
     libavformat-dev
     libavutil-dev
     libswscale-dev
+    x11-xserver-utils
+    libgl1
+    libegl1
+    libgl1-mesa-dri
+    libxkbcommon0
+    libxkbcommon-x11-0
+    libxcursor1
+    libxi6
+    libxrandr2
+    libx11-xcb1
+    python3
   )
 
   if ! need_cmd apt-get; then
@@ -80,7 +91,7 @@ load_cargo_env() {
 
 build_binaries() {
   say "Compilando prlx-hostd e prlx-host-ui (release)..."
-  cargo build \
+  cargo build --locked -j "${CARGO_BUILD_JOBS:-1}" \
     --manifest-path "$REPO_ROOT/host/Cargo.toml" \
     --release \
     --bin prlx-hostd \
@@ -91,10 +102,11 @@ install_files() {
   say "Installing user files..."
   mkdir -p "$BIN_DIR" "$LOCAL_BIN" "$DESKTOP_DIR" "$ICON_DIR" "$SYSTEMD_USER_DIR"
 
+  install -m 0644 "$REPO_ROOT/packaging/usb.py" "$BIN_DIR/usb.py"
   install -m 0755 "$REPO_ROOT/host/target/release/prlx-hostd" "$BIN_DIR/prlx-hostd"
   install -m 0755 "$REPO_ROOT/host/target/release/prlx-host-ui" "$BIN_DIR/prlx-host-ui"
   install -m 0755 "$REPO_ROOT/packaging/templates/parallax-wrapper.sh" "$LOCAL_BIN/parallax"
-  install -m 0644 "$REPO_ROOT/packaging/prlx-hostd.service" "$SYSTEMD_USER_DIR/prlx-hostd.service"
+  sed "s|^ExecStart=.*|ExecStart=\"$BIN_DIR/prlx-hostd\"|" "$REPO_ROOT/packaging/prlx-hostd.service" > "$SYSTEMD_USER_DIR/prlx-hostd.service"
   install -m 0644 "$REPO_ROOT/packaging/templates/parallax.desktop" "$DESKTOP_DIR/parallax.desktop"
   install -m 0644 "$REPO_ROOT/packaging/assets/parallax.svg" "$ICON_DIR/parallax.svg"
 
