@@ -56,7 +56,7 @@ Pass `--mode source` to build the package locally, or `--mode cargo` for a user-
 
 ### Wired Quest connection
 
-1. On Linux, install `adb` (Android SDK Platform Tools) and open Parallax Host.
+1. On Linux or macOS, install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and open Parallax Host. macOS also requires Python 3; USB support there is experimental.
 2. Enable developer mode and USB debugging on the headset. Connect a USB data cable and authorize the host.
 3. Run `parallax usb` on the host. Keep the command open during the session.
 4. In the receiver's connection settings, select **Use USB cable**, scan the host QR or enter `PIN/fingerprint` using the 16-character fingerprint displayed on the host, and start the stream.
@@ -75,13 +75,14 @@ curl -fsSL https://parallax.asodya.com/install.sh | bash
 ```
 
 It selects the matching release archive, verifies its SHA-256 checksum, and installs the
-host UI and daemon under `~/Library/Application Support/Parallax` with a launcher at
-`~/.local/bin/parallax`. Add `~/.local/bin` to your shell `PATH`, or run the launcher by
+host UI and daemon under `~/Library/Application Support/Parallax`, adds **Parallax Host**
+to `~/Applications` for Finder, and installs a launcher at `~/.local/bin/parallax`. Add `~/.local/bin` to your shell `PATH`, or run the launcher by
 its full path. Re-running the command updates the user-local installation.
 
 ```bash
 parallax                 # open the host UI
 parallax host --help     # daemon options
+parallax usb             # USB cable bridge (requires adb and Python 3)
 parallax doctor          # verify binaries and runtime dependencies
 parallax version         # installed release metadata
 ```
@@ -89,10 +90,10 @@ parallax version         # installed release metadata
 Apple Silicon requires [Homebrew](https://brew.sh/) at `/opt/homebrew` with `ffmpeg@7`
 and `openssl@3`. If FFmpeg 7 is missing, the installer uses the existing Homebrew to
 install it; if Homebrew or OpenSSL is missing, it explains how to install the prerequisite.
-The Intel archive uses [MacPorts](https://www.macports.org/install.php) at `/opt/local`.
-When FFmpeg 7 is missing, the installer runs `sudo port -b install ffmpeg7`, which uses
-binary packages only; OpenSSL 3 must also be installed (`sudo port -b install openssl3`).
-Neither Homebrew nor MacPorts is installed automatically.
+The Intel archive includes its own FFmpeg/x264 runtime and does not require Homebrew or
+MacPorts. It includes GPL license notices; the corresponding sources and build recipe
+are provided in the release's `parallax-macos-intel-sources.tar.gz` archive. The installer
+does not install a package manager.
 
 Grant **Screen Recording** permission in macOS System Settings to Terminal or the
 process launching the host. The macOS backend captures one existing display at 1280×720;
@@ -100,10 +101,9 @@ virtual monitor creation requires Linux/X11. The macOS preview is experimental a
 not Developer ID signed or notarized. Physical capture must still be validated on the
 specific Mac.
 
-For a source build, use the matching package manager's FFmpeg 7 and OpenSSL 3 development
-libraries and pkg-config. MacPorts keeps FFmpeg 7 under `/opt/local/libexec/ffmpeg7` and
-OpenSSL 3 under `/opt/local/libexec/openssl3`; configure `PKG_CONFIG_PATH` and
-`OPENSSL_DIR` accordingly. The locked Rust bindings do not support FFmpeg 9.
+For a source build, use FFmpeg 7 and OpenSSL 3 development libraries and pkg-config,
+or the Intel release's source archive and build recipe. The locked Rust bindings do not
+support FFmpeg 9.
 
 ## Build a `.deb` package (Debian)
 

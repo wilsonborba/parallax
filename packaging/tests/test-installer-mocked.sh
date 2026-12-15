@@ -4,15 +4,14 @@
 # are run separately by test-macos-install.sh.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-mkdir -p "$root/.cache/backend-159"
-tmp="$(mktemp -d "$root/.cache/backend-159/installer-test.XXXXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/parallax-installer-test.XXXXXXXX")"
 server_pid=""
 cleanup() { [[ -z "$server_pid" ]] || { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }; rm -rf -- "$tmp"; }
 trap cleanup EXIT
 mkdir -p "$tmp/bin" "$tmp/www" "$tmp/release" "$tmp/home" "$tmp/temp"
 cat > "$tmp/bin/uname" <<'MOCK'
 #!/bin/sh
-case "$1" in -s) echo Darwin;; -m) echo "${TEST_MAC_ARCH:-arm64}";; *) exec /usr/bin/uname "$@";; esac
+case "$1" in -s) echo Darwin;; -m) echo "${TEST_MAC_ARCH:-arm64}";; *) exit 1;; esac
 MOCK
 cat > "$tmp/bin/brew" <<'MOCK'
 #!/bin/sh
@@ -27,13 +26,29 @@ cat > "$tmp/bin/file" <<'MOCK'
 #!/bin/sh
 printf '%s: Mach-O 64-bit executable arm64\n' "$1"
 MOCK
+cat > "$tmp/bin/sips" <<'MOCK'
+#!/bin/sh
+cp "$4" "$6"
+MOCK
+cat > "$tmp/bin/iconutil" <<'MOCK'
+#!/bin/sh
+cp "$3/icon_16x16.png" "$5"
+MOCK
+cat > "$tmp/bin/adb" <<'MOCK'
+#!/bin/sh
+exit 0
+MOCK
 chmod +x "$tmp/bin/"*
 cat > "$tmp/release/prlx-hostd" <<'MOCK'
 #!/bin/sh
 echo 'Usage: prlx-hostd'
+printf 'ffmpeg=%s\n' "${PARALLAX_FFMPEG:-unset}"
 MOCK
 cp "$tmp/release/prlx-hostd" "$tmp/release/prlx-host-ui"
+cc -Wall -Wextra -Werror -o "$tmp/release/parallax-app-launcher" "$root/packaging/macos-app-launcher.c"
 cp "$root/packaging/templates/parallax-wrapper-macos.sh" "$tmp/release/parallax"
+cp "$root/packaging/usb.py" "$tmp/release/usb.py"
+cp "$root/page/assets/img/logo.png" "$tmp/release/parallax-logo.png"
 cp "$root/README.md" "$root/LICENSE" "$tmp/release/"
 mkdir "$tmp/release/LICENSES"
 cp "$root/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$root/LICENSES/NotoSansThai-OFL-1.1.txt" "$tmp/release/LICENSES/"
@@ -61,8 +76,46 @@ run_installer
 run_installer
 app="$tmp/home/Library/Application Support/Parallax"
 cmp "$app/bin/prlx-hostd" "$tmp/release/prlx-hostd"
+cmp "$app/bin/usb.py" "$root/packaging/usb.py"
+app_bundle="$tmp/home/Applications/Parallax Host.app"
+test -x "$app_bundle/Contents/MacOS/parallax-host"
+cmp "$app_bundle/Contents/MacOS/parallax-host" "$tmp/release/parallax-app-launcher"
+test -s "$app_bundle/Contents/Resources/AppIcon.icns"
+grep -Fq '<string>com.asodya.parallax.host</string>' "$app_bundle/Contents/Info.plist"
+HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" usb --help | grep -F 'Usage: parallax usb'
+HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" ui --help | grep -F 'Usage: prlx-hostd'
+HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$app_bundle/Contents/MacOS/parallax-host" --help | grep -F 'Usage: prlx-hostd'
+mkdir "$tmp/usb-bin"
+cat > "$tmp/usb-bin/python3" <<'MOCK'
+#!/bin/sh
+printf 'USB_HELPER=%s\n' "$1"
+MOCK
+chmod +x "$tmp/usb-bin/python3"
+HOME="$tmp/home" PATH="$tmp/usb-bin:$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" usb | grep -F "USB_HELPER=$app/bin/usb.py"
 (cd / && HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" version | grep -F '0.3.0')
 HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" doctor
+HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" host --help | grep -F 'ffmpeg=/opt/homebrew/opt/ffmpeg@7/bin/ffmpeg'
+# Optional USB dependencies produce actionable errors instead of launching adb.
+mkdir "$tmp/noadb"
+ln -s "$(command -v bash)" "$tmp/noadb/bash"
+if HOME="$tmp/home" PATH="$tmp/noadb" "$tmp/home/.local/bin/parallax" usb >"$tmp/noadb.log" 2>&1; then
+  echo 'USB started without adb' >&2; exit 1
+fi
+grep -F 'Android SDK Platform-Tools' "$tmp/noadb.log"
+# A conventional macOS SDK installation is found without PATH configuration.
+mkdir -p "$tmp/home/Library/Android/sdk/platform-tools"
+cp "$tmp/bin/adb" "$tmp/home/Library/Android/sdk/platform-tools/adb"
+ln -s "$tmp/usb-bin/python3" "$tmp/noadb/python3"
+HOME="$tmp/home" PATH="$tmp/noadb" "$tmp/home/.local/bin/parallax" usb | grep -F "USB_HELPER=$app/bin/usb.py"
+# Never overwrite a similarly named application belonging to someone else.
+mkdir -p "$tmp/other-home/Applications/Parallax Host.app/Contents"
+printf 'unrelated app\n' > "$tmp/other-home/Applications/Parallax Host.app/Contents/Info.plist"
+if curl -fsSL "$base/install.sh" | env PATH="$tmp/bin:$PATH" HOME="$tmp/other-home" TMPDIR="$tmp/temp" \
+  PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" bash >"$tmp/collision.log" 2>&1; then
+  echo 'Installer replaced an unrelated application' >&2; exit 1
+fi
+grep -F 'not a Parallax Host installation' "$tmp/collision.log"
+grep -Fx 'unrelated app' "$tmp/other-home/Applications/Parallax Host.app/Contents/Info.plist"
 printf '%064d  %s\n' 0 "$archive" > "$tmp/www/$archive.sha256"
 if run_installer >"$tmp/checksum.log" 2>&1; then echo 'Bad checksum was accepted' >&2; exit 1; fi
 cmp "$app/bin/prlx-hostd" "$tmp/release/prlx-hostd"

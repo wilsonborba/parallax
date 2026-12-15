@@ -25,7 +25,7 @@ jobs:
             runtime: homebrew
           - runner: macos-15-intel
             arch: x86_64
-            runtime: macports
+            runtime: bundled
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -49,22 +49,27 @@ jobs:
       - name: Install Homebrew build dependencies
         if: matrix.runtime == 'homebrew'
         run: brew install ffmpeg@7 openssl@3 pkg-config
-      - name: Install MacPorts binary build dependencies
-        if: matrix.runtime == 'macports'
+      - name: Build Intel FFmpeg and x264 on the hosted runner
+        if: matrix.runtime == 'bundled'
+        env:
+          PARALLAX_INTEL_BUILD_DIR: ${{ runner.temp }}/parallax-intel-runtime
         run: |
-          pkg="$RUNNER_TEMP/MacPorts-2.11.6-15-Sequoia.pkg"
-          curl --proto '=https' --tlsv1.2 -fsSL https://distfiles.macports.org/MacPorts/MacPorts-2.11.6-15-Sequoia.pkg -o "$pkg"
-          echo "4bd5abbccfaa8f962cc3b93622919e8e3edd0f3635454a6d314b41fad09832f8  $pkg" | shasum -a 256 -c -
-          sudo installer -pkg "$pkg" -target /
-          sudo /opt/local/bin/port -N selfupdate
-          sudo /opt/local/bin/port -b -N install ffmpeg7 openssl3 pkgconfig
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == x86_64 ]]
+          for dependency in openssl@3 pkg-config nasm; do
+            brew list --versions "$dependency" >/dev/null || brew install "$dependency"
+          done
+          bash packaging/build-macos-intel-runtime.sh
       - name: Build host binaries
         working-directory: host
         run: |
-          if [[ "${{ matrix.runtime }}" == macports ]]; then
-            export PATH="/opt/local/libexec/ffmpeg7/bin:/opt/local/bin:$PATH"
-            export PKG_CONFIG_PATH="/opt/local/libexec/ffmpeg7/lib/pkgconfig:/opt/local/libexec/openssl3/lib/pkgconfig:/opt/local/lib/pkgconfig"
-            export OPENSSL_DIR="/opt/local/libexec/openssl3"
+          if [[ "${{ matrix.runtime }}" == bundled ]]; then
+            prefix="$RUNNER_TEMP/parallax-intel-runtime/prefix"
+            export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig"
+            export OPENSSL_DIR="$(brew --prefix openssl@3)"
+            export OPENSSL_STATIC=1
+            test -f "$OPENSSL_DIR/lib/libssl.a" && test -f "$OPENSSL_DIR/lib/libcrypto.a"
+            export DYLD_LIBRARY_PATH="$prefix/lib"
+            export RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names"
           else
             export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
             export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -79,6 +84,9 @@ jobs:
           mkdir -p "$stage"
           cp host/target/release/prlx-hostd host/target/release/prlx-host-ui "$stage/"
           cp packaging/templates/parallax-wrapper-macos.sh "$stage/parallax"
+          cp packaging/usb.py "$stage/usb.py"
+          cp page/assets/img/logo.png "$stage/parallax-logo.png"
+          clang -O2 -o "$stage/parallax-app-launcher" packaging/macos-app-launcher.c
           cp README.md LICENSE "$stage/"
           mkdir "$stage/LICENSES"
           cp LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt "$stage/LICENSES/"
@@ -87,14 +95,22 @@ jobs:
           cat > "$stage/PREVIEW.txt" <<'NOTE'
           Experimental macOS preview. The binaries are not Developer ID signed or notarized.
           Physical capture requires Screen Recording permission for the launching process.
-          Intel binaries require MacPorts ffmpeg7 and openssl3 in /opt/local.
+          Intel binaries include shared FFmpeg/x264 runtime libraries and use GPLv3.
+          Their source archive is available alongside the Intel binary release.
           Apple Silicon binaries require Homebrew ffmpeg@7 and openssl@3 in /opt/homebrew.
           NOTE
-          otool -L "$stage/prlx-hostd" "$stage/prlx-host-ui" | tee "$stage/dependencies.txt"
-          if [[ "${{ matrix.runtime }}" == macports ]]; then
-            grep -F '/opt/local/libexec/ffmpeg7/lib/' "$stage/dependencies.txt"
-            grep -F '/opt/local/libexec/openssl3/lib/' "$stage/dependencies.txt"
+          if [[ "${{ matrix.runtime }}" == bundled ]]; then
+            export PARALLAX_INTEL_BUILD_DIR="$RUNNER_TEMP/parallax-intel-runtime"
+            bash packaging/package-macos-intel-runtime.sh "$stage"
+            sources="$PARALLAX_INTEL_BUILD_DIR/sources"
+            cp packaging/package-macos-intel-runtime.sh LICENSES/OpenSSL-APACHE-2.0.txt "$sources/"
+            "$(brew --prefix openssl@3)/bin/openssl" version -a > "$sources/openssl-build-info.txt"
+            brew info --json=v2 openssl@3 > "$sources/openssl-homebrew-metadata.json"
+            git archive --format=tar.gz --output="$sources/parallax-source.tar.gz" HEAD
+            tar -czf host/target/parallax-macos-intel-sources.tar.gz -C "$sources" .
+            (cd host/target && shasum -a 256 parallax-macos-intel-sources.tar.gz > parallax-macos-intel-sources.tar.gz.sha256)
           else
+            otool -L "$stage/prlx-hostd" "$stage/prlx-host-ui" | tee "$stage/dependencies.txt"
             grep -F '/opt/homebrew/opt/ffmpeg@7/' "$stage/dependencies.txt"
             grep -F '/opt/homebrew/opt/openssl@3/' "$stage/dependencies.txt"
           fi
@@ -102,11 +118,22 @@ jobs:
           tar -czf "host/target/$archive" -C "$stage" .
           (cd host/target && shasum -a 256 "$archive" > "$archive.sha256")
       - name: Test fresh and repeat installation from local release fixture
-        run: bash packaging/tests/test-macos-install.sh
+        run: |
+          bash packaging/tests/test-macos-launcher.sh
+          bash packaging/tests/test-macos-install.sh
       - uses: actions/upload-artifact@v4
         with:
           name: parallax-macos-experimental-${{ matrix.arch }}
           path: |
             host/target/parallax-macos-experimental-${{ matrix.arch }}.tar.gz
             host/target/parallax-macos-experimental-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+      - name: Upload Intel runtime corresponding source
+        if: matrix.runtime == 'bundled'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parallax-macos-intel-sources
+          path: |
+            host/target/parallax-macos-intel-sources.tar.gz
+            host/target/parallax-macos-intel-sources.tar.gz.sha256
           if-no-files-found: error

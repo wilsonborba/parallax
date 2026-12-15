@@ -16,7 +16,8 @@ pub fn open(display: &str) -> Result<MacCapture, String> {
     let filter = format!(
         "scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
     );
-    let mut child = Command::new("ffmpeg")
+    let executable = std::env::var_os("PARALLAX_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let mut child = Command::new(executable)
         .args([
             "-nostdin",
             "-loglevel",
