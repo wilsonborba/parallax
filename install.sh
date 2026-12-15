@@ -110,7 +110,13 @@ install_macos() {
   need_cmd iconutil || fail "macOS iconutil is required to create the application icon."
 
   local brew_bin base stage archive checksum expected actual app_home local_bin launcher item app_bundle icons size scale
+  local codesign_bin=/usr/bin/codesign
   base="$(mac_release_base)"
+  # Only the loopback fixture may substitute the macOS signing executable.
+  if [[ "${PARALLAX_INSTALL_TESTING:-}" == 1 && "$base" == http://127.0.0.1:* && -n "${PARALLAX_TEST_CODESIGN:-}" ]]; then
+    codesign_bin="$PARALLAX_TEST_CODESIGN"
+  fi
+  [[ "$codesign_bin" == /* && -x "$codesign_bin" ]] || fail "macOS codesign is required to sign the Finder app."
   if [[ "$arch" == arm64 ]]; then
     brew_bin="$(mac_brew)"
     if ! "$brew_bin" --prefix --installed ffmpeg@7 >/dev/null 2>&1; then
@@ -287,6 +293,10 @@ PLIST
   fi
   install -m 0755 "$stage/unpacked/parallax" "$PRLX_TXN_LAUNCH_TXN/new"
   cp -RP "$stage/Parallax Host.app" "$PRLX_TXN_APP_TXN/new.app"
+  # Finder and TCC need a stable signed bundle identity. This is an ad hoc
+  # signature; the preview remains unsigned by a Developer ID and unnotarized.
+  "$codesign_bin" --force --sign - --timestamp=none "$PRLX_TXN_APP_TXN/new.app"
+  "$codesign_bin" --verify --strict "$PRLX_TXN_APP_TXN/new.app"
 
   PRLX_TXN_RUNTIME_STARTED=1
   if [[ "$PRLX_TXN_HAD_RUNTIME" == 1 ]]; then mv "$app_home" "$PRLX_TXN_RUNTIME_TXN/previous"; fi
@@ -294,6 +304,7 @@ PLIST
   PRLX_TXN_APP_STARTED=1
   if [[ "$PRLX_TXN_HAD_APP" == 1 ]]; then mv "$app_bundle" "$PRLX_TXN_APP_TXN/previous.app"; fi
   mv "$PRLX_TXN_APP_TXN/new.app" "$app_bundle"
+  "$codesign_bin" --verify --strict "$app_bundle"
   PRLX_TXN_LAUNCH_STARTED=1
   mv -f "$PRLX_TXN_LAUNCH_TXN/new" "$launcher"
   PRLX_TXN_COMMITTED=1

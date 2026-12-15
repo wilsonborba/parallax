@@ -38,6 +38,19 @@ cat > "$tmp/bin/adb" <<'MOCK'
 #!/bin/sh
 exit 0
 MOCK
+cat > "$tmp/bin/codesign" <<'MOCK'
+#!/bin/sh
+[ "${TEST_CODESIGN_FAIL:-}" != 1 ] || exit 1
+for last do :; done
+if [ "${TEST_CODESIGN_FAIL:-}" = final ] && [ "$1" = --verify ]; then
+  case "$last" in */Applications/Parallax\ Host.app) exit 1 ;; esac
+fi
+case "$1" in
+  --force) printf 'mock signature\n' > "$last/Contents/.mock-signature" ;;
+  --verify) test -f "$last/Contents/.mock-signature" ;;
+  *) exit 1 ;;
+esac
+MOCK
 chmod +x "$tmp/bin/"*
 cat > "$tmp/release/prlx-hostd" <<'MOCK'
 #!/bin/sh
@@ -70,7 +83,7 @@ for _ in {1..100}; do [[ -s "$tmp/port" ]] && break; sleep 0.1; done
 base="http://127.0.0.1:$(cat "$tmp/port")"
 run_installer() {
   curl -fsSL "$base/install.sh" | env PATH="$tmp/bin:$PATH" HOME="$tmp/home" TMPDIR="$tmp/temp" \
-    PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" bash
+    PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" PARALLAX_TEST_CODESIGN="$tmp/bin/codesign" bash
 }
 run_installer
 run_installer
@@ -81,6 +94,7 @@ app_bundle="$tmp/home/Applications/Parallax Host.app"
 test -x "$app_bundle/Contents/MacOS/parallax-host"
 cmp "$app_bundle/Contents/MacOS/parallax-host" "$tmp/release/parallax-app-launcher"
 test -s "$app_bundle/Contents/Resources/AppIcon.icns"
+test -f "$app_bundle/Contents/.mock-signature"
 grep -Fq '<string>com.asodya.parallax.host</string>' "$app_bundle/Contents/Info.plist"
 HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" usb --help | grep -F 'Usage: parallax usb'
 HOME="$tmp/home" PATH="$tmp/bin:$PATH" "$tmp/home/.local/bin/parallax" ui --help | grep -F 'Usage: prlx-hostd'
@@ -143,6 +157,16 @@ for failure in fail signal; do
   done
 done
 rm "$tmp/bin/mv"
+# Failed signing before the swap and failed verification after it both roll back.
+for sign_failure in 1 final; do
+  if TEST_CODESIGN_FAIL="$sign_failure" run_installer >"$tmp/signing-failure-$sign_failure.log" 2>&1; then
+    echo 'Installer accepted a failed Finder app signature' >&2; exit 1
+  fi
+  cmp "$app/bin/prlx-hostd" "$tmp/old-host"
+  cmp "$tmp/home/.local/bin/parallax" "$tmp/old-launcher"
+  cmp "$app_bundle/Contents/Info.plist" "$tmp/old-app-plist"
+  grep -Fx 'keep preferences' "$app/custom-preferences.json"
+done
 cp "$tmp/release/prlx-hostd" "$app/bin/prlx-hostd"
 # Intel's installed runtime must work without Homebrew or MacPorts on the client.
 cp -R "$tmp/release" "$tmp/intel-release"
@@ -158,7 +182,7 @@ intel_archive=parallax-macos-experimental-x86_64.tar.gz
 tar -czf "$tmp/www/$intel_archive" -C "$tmp/intel-release" .
 (cd "$tmp/www" && shasum -a 256 "$intel_archive" > "$intel_archive.sha256")
 curl -fsSL "$base/install.sh" | env PATH="$tmp/bin:$PATH" HOME="$tmp/intel-home" TMPDIR="$tmp/temp" \
-  TEST_MAC_ARCH=x86_64 PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" bash
+  TEST_MAC_ARCH=x86_64 PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" PARALLAX_TEST_CODESIGN="$tmp/bin/codesign" bash
 intel_app="$tmp/intel-home/Library/Application Support/Parallax"
 cmp "$intel_app/bin/ffmpeg" "$tmp/intel-release/ffmpeg"
 for name in libavcodec.61.dylib libavdevice.61.dylib libavfilter.10.dylib libavformat.61.dylib libavutil.59.dylib libswresample.5.dylib libswscale.8.dylib libx264.165.dylib; do
@@ -170,7 +194,7 @@ HOME="$tmp/intel-home" TEST_MAC_ARCH=x86_64 PATH="$tmp/bin:$PATH" "$tmp/intel-ho
 mkdir -p "$tmp/other-home/Applications/Parallax Host.app/Contents"
 printf 'unrelated app\n' > "$tmp/other-home/Applications/Parallax Host.app/Contents/Info.plist"
 if curl -fsSL "$base/install.sh" | env PATH="$tmp/bin:$PATH" HOME="$tmp/other-home" TMPDIR="$tmp/temp" \
-  PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" bash >"$tmp/collision.log" 2>&1; then
+  PARALLAX_INSTALL_TESTING=1 PARALLAX_TEST_RELEASE_BASE="$base" PARALLAX_TEST_CODESIGN="$tmp/bin/codesign" bash >"$tmp/collision.log" 2>&1; then
   echo 'Installer replaced an unrelated application' >&2; exit 1
 fi
 grep -F 'not a Parallax Host installation' "$tmp/collision.log"
