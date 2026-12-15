@@ -57,5 +57,5 @@ env -u DYLD_LIBRARY_PATH PATH=/usr/bin:/bin "$smoke/bin/prlx-host-ui" --help >/d
 python3 -c 'import sys; sys.stdout.buffer.write(bytes(16*16*4))' | \
   env -u DYLD_LIBRARY_PATH PATH=/usr/bin:/bin "$smoke/bin/ffmpeg" -nostdin -v error \
     -f rawvideo -pixel_format bgra -video_size 16x16 -framerate 1 -i pipe:0 \
-    -c:v libx264 -preset ultrafast -tune zerolatency -f h264 -y "$smoke/frame.h264"
+    -c:v libx264 -preset ultrafast -tune zerolatency -f h264 pipe:1 > "$smoke/frame.h264"
 test -s "$smoke/frame.h264"
