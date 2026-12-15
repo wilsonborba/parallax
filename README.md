@@ -68,11 +68,15 @@ and a framebuffer wide enough for the additional desktop. Use **Open monitor win
 
 ### Experimental macOS host from source
 
-On a Mac with Xcode Command Line Tools, Rust, pkg-config and FFmpeg with AVFoundation and libx264,
-grant Screen Recording permission to the process launching the host. List screen inputs with
-`ffmpeg -f avfoundation -list_devices true -i ""`. Use the screen name or its video index:
+On a Mac with Xcode Command Line Tools and Rust, install Homebrew FFmpeg 7 and pkg-config.
+The locked Rust bindings do not support FFmpeg 9. Grant Screen Recording permission to the
+process launching the host. List screen inputs and use the screen name or its video index:
 
 ```bash
+brew install ffmpeg@7 pkg-config
+export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+ffmpeg -f avfoundation -list_devices true -i ""
 cargo run --locked --release --manifest-path host/Cargo.toml --bin prlx-hostd -- --display "Capture screen 0"
 ```
 
