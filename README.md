@@ -35,13 +35,13 @@ channel.
 - `proto/`: UDP packet format and wire protocol documentation.
 - `packaging/`: Systemd service unit(s) for the host daemon.
 
-## Debian install options (3 alternatives)
+## Install the host
 
 ### Download or install
 
-Open [Downloads](https://parallax.asodya.com/v1/download) for the signed Android/Quest APK and Debian 13 x86-64 host package.
+Open [Downloads](https://parallax.asodya.com/v1/download) for the Android/Quest APK, Debian 13 host package, and experimental macOS host archives.
 
-On Debian or Ubuntu, run this command as your desktop user:
+On Debian, Ubuntu, or macOS, run this command as your desktop user:
 
 ```bash
 curl -fsSL https://parallax.asodya.com/install.sh | bash
@@ -66,32 +66,44 @@ Control uses a reverse TCP tunnel. Each monitor has its own loopback video relay
 For a second window, select **Add monitor** in the receiver. The Linux X11 driver must support RandR monitors
 and a framebuffer wide enough for the additional desktop. Use **Open monitor window** to reopen a running monitor.
 
-### Experimental macOS host from source
+### Experimental macOS host
 
-On a Mac with Xcode Command Line Tools and Rust, install Homebrew FFmpeg 7 and pkg-config.
-The locked Rust bindings do not support FFmpeg 9. Grant Screen Recording permission to the
-process launching the host. List screen inputs and use the screen name or its video index:
+The same installer works on Apple Silicon and Intel Macs:
 
 ```bash
-brew install ffmpeg@7 pkg-config
-export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
-export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-ffmpeg -f avfoundation -list_devices true -i ""
-cargo run --locked --release --manifest-path host/Cargo.toml --bin prlx-hostd -- --display "Capture screen 0"
+curl -fsSL https://parallax.asodya.com/install.sh | bash
 ```
 
-The macOS backend captures one existing display at 1280×720. Virtual monitor creation requires Linux/X11.
-An experimental CI preview archive contains the host daemon and UI. It requires Homebrew FFmpeg 7
-and its dependencies on the matching Mac architecture; install it and set `PATH` as shown above.
-After downloading the archive, unpack it and run the UI:
+It selects the matching release archive, verifies its SHA-256 checksum, and installs the
+host UI and daemon under `~/Library/Application Support/Parallax` with a launcher at
+`~/.local/bin/parallax`. Add `~/.local/bin` to your shell `PATH`, or run the launcher by
+its full path. Re-running the command updates the user-local installation.
 
 ```bash
-mkdir parallax-macos-preview
-tar -xzf parallax-macos-experimental-$(uname -m).tar.gz -C parallax-macos-preview
-./parallax-macos-preview/prlx-host-ui
+parallax                 # open the host UI
+parallax host --help     # daemon options
+parallax doctor          # verify binaries and runtime dependencies
+parallax version         # installed release metadata
 ```
 
-The preview is not Developer ID signed or notarized, and physical capture validation is pending.
+Apple Silicon requires [Homebrew](https://brew.sh/) at `/opt/homebrew` with `ffmpeg@7`
+and `openssl@3`. If FFmpeg 7 is missing, the installer uses the existing Homebrew to
+install it; if Homebrew or OpenSSL is missing, it explains how to install the prerequisite.
+The Intel archive uses [MacPorts](https://www.macports.org/install.php) at `/opt/local`.
+When FFmpeg 7 is missing, the installer runs `sudo port -b install ffmpeg7`, which uses
+binary packages only; OpenSSL 3 must also be installed (`sudo port -b install openssl3`).
+Neither Homebrew nor MacPorts is installed automatically.
+
+Grant **Screen Recording** permission in macOS System Settings to Terminal or the
+process launching the host. The macOS backend captures one existing display at 1280×720;
+virtual monitor creation requires Linux/X11. The macOS preview is experimental and is
+not Developer ID signed or notarized. Physical capture must still be validated on the
+specific Mac.
+
+For a source build, use the matching package manager's FFmpeg 7 and OpenSSL 3 development
+libraries and pkg-config. MacPorts keeps FFmpeg 7 under `/opt/local/libexec/ffmpeg7` and
+OpenSSL 3 under `/opt/local/libexec/openssl3`; configure `PKG_CONFIG_PATH` and
+`OPENSSL_DIR` accordingly. The locked Rust bindings do not support FFmpeg 9.
 
 ## Build a `.deb` package (Debian)
 

@@ -24,7 +24,7 @@ need_cmd() {
 
 usage() {
   cat <<'USAGE'
-Parallax installer (Debian/Ubuntu only)
+Parallax installer (Debian/Ubuntu and experimental macOS)
 
 Usage:
   bash install.sh [--mode deb|cargo|source] [--run]
@@ -42,6 +42,10 @@ Environment overrides:
   PARALLAX_REPO_URL
   PARALLAX_REPO_BRANCH
   PARALLAX_WORK_DIR
+
+On macOS, the default mode installs the experimental release for
+this user. Apple Silicon requires Homebrew; Intel requires MacPorts. FFmpeg 7 and
+Screen Recording permission are required.
 USAGE
 }
 
@@ -70,6 +74,130 @@ parse_args() {
     deb|cargo|source) ;;
     *) fail "Invalid mode: $MODE (use deb, cargo, or source)." ;;
   esac
+}
+
+# This test-only URL must be explicitly enabled and can never point off-machine.
+mac_release_base() {
+  if [[ -n "${PARALLAX_TEST_RELEASE_BASE:-}" ]]; then
+    [[ "${PARALLAX_INSTALL_TESTING:-}" == 1 && "$PARALLAX_TEST_RELEASE_BASE" =~ ^http://127[.]0[.]0[.]1:[0-9]+$ ]] ||
+      fail "Test release URL requires PARALLAX_INSTALL_TESTING=1 and an IPv4 loopback URL."
+    printf '%s\n' "$PARALLAX_TEST_RELEASE_BASE"
+  else
+    printf '%s\n' "https://github.com/wilsonborba/parallax/releases/download/$REPO_BRANCH"
+  fi
+}
+
+mac_brew() {
+  local expected
+  case "$(uname -m)" in arm64) expected=/opt/homebrew ;; x86_64) expected=/usr/local ;; *) fail "Homebrew is required. Install it from https://brew.sh, then run this installer again." ;; esac
+  if [[ -x "$expected/bin/brew" ]]; then printf '%s\n' "$expected/bin/brew"
+  elif command -v brew >/dev/null 2>&1 && [[ "$(brew --prefix)" == "$expected" ]]; then command -v brew
+  else fail "Homebrew is required. Install it from https://brew.sh, then run this installer again."
+  fi
+}
+
+install_macos() {
+  local arch
+  arch="$(uname -m)"
+  case "$arch" in arm64|x86_64) ;; *) fail "Unsupported macOS architecture: $arch (requires arm64 or x86_64)." ;; esac
+  [[ "$MODE" == deb ]] || fail "macOS uses the packaged release; omit --mode."
+  need_cmd curl || fail "curl is required."
+  need_cmd tar || fail "tar is required."
+  need_cmd shasum || fail "shasum is required."
+  need_cmd file || fail "file is required."
+
+  local brew_bin base stage archive checksum expected actual app_home local_bin launcher item
+  base="$(mac_release_base)"
+  if [[ "$arch" == arm64 ]]; then
+    brew_bin="$(mac_brew)"
+    if ! "$brew_bin" --prefix --installed ffmpeg@7 >/dev/null 2>&1; then
+      say "Installing the required Homebrew FFmpeg 7 runtime..."
+      "$brew_bin" install ffmpeg@7
+    fi
+    "$brew_bin" --prefix --installed openssl@3 >/dev/null 2>&1 ||
+      fail "Homebrew OpenSSL 3 is required. Run: brew install openssl@3"
+  else
+    [[ -x /opt/local/bin/port ]] || fail "MacPorts is required for Intel Macs. Install it from https://www.macports.org/install.php, then rerun this installer."
+    if [[ ! -r /opt/local/libexec/ffmpeg7/lib/libavcodec.61.dylib ]]; then
+      say "Installing the MacPorts FFmpeg 7 binary package (sudo may ask for your password)..."
+      if sudo -n true >/dev/null 2>&1; then
+        sudo -n /opt/local/bin/port -b install ffmpeg7 ||
+          fail "A binary FFmpeg 7 package could not be installed. Run: sudo port -b install ffmpeg7"
+      elif [[ -t 2 ]]; then
+        sudo /opt/local/bin/port -b install ffmpeg7 </dev/tty ||
+          fail "A binary FFmpeg 7 package could not be installed. Run: sudo port -b install ffmpeg7"
+      else
+        fail "Install the binary runtime in an interactive terminal first: sudo port -b install ffmpeg7"
+      fi
+    fi
+    [[ -r /opt/local/libexec/ffmpeg7/lib/libavcodec.61.dylib ]] || fail "MacPorts FFmpeg 7 libraries are missing."
+    [[ -r /opt/local/libexec/openssl3/lib/libssl.3.dylib && -r /opt/local/libexec/openssl3/lib/libcrypto.3.dylib ]] ||
+      fail "MacPorts OpenSSL 3 is required. Run: sudo port -b install openssl3"
+  fi
+  archive="parallax-macos-experimental-$arch.tar.gz"
+  stage="$(mktemp -d "${TMPDIR:-/tmp}/parallax-install.XXXXXXXX")"
+  trap 'rm -rf -- "$stage"' EXIT
+  say "Downloading experimental macOS host for $arch..."
+  if [[ "$base" == https://* ]]; then
+    curl --proto '=https' --tlsv1.2 -fLsS "$base/$archive" -o "$stage/$archive"
+    curl --proto '=https' --tlsv1.2 -fLsS "$base/$archive.sha256" -o "$stage/$archive.sha256"
+  else
+    curl -fLsS "$base/$archive" -o "$stage/$archive"
+    curl -fLsS "$base/$archive.sha256" -o "$stage/$archive.sha256"
+  fi
+  checksum="$(awk 'NR==1 {print $1} END {if (NR != 1) exit 1}' "$stage/$archive.sha256")" || fail "Invalid checksum file."
+  [[ "$checksum" =~ ^[[:xdigit:]]{64}$ ]] || fail "Invalid SHA-256 checksum."
+  expected="$(printf '%s' "$checksum" | tr '[:upper:]' '[:lower:]')"
+  actual="$(shasum -a 256 "$stage/$archive" | awk '{print $1}')"
+  [[ "$actual" == "$expected" ]] || fail "Release checksum verification failed."
+  say "Release checksum verified."
+
+  # Restrict extraction to the exact release layout. Reject links before install.
+  tar -tzf "$stage/$archive" | while IFS= read -r item; do
+    case "$item" in
+      ./|./prlx-hostd|./prlx-host-ui|./parallax|./version.json|./README.md|./LICENSE|./PREVIEW.txt|./dependencies.txt|./LICENSES/|./LICENSES/Ubuntu-Font-Licence-1.0.txt|./LICENSES/NotoSansThai-OFL-1.1.txt) ;;
+      *) fail "Unexpected file in release archive: $item" ;;
+    esac
+  done
+  tar -tvzf "$stage/$archive" | while IFS= read -r item; do
+    case "$item" in -*) ;; d*) ;; *) fail "Release archive contains a link or special file." ;; esac
+  done
+  tar -tzf "$stage/$archive" | awk 'seen[$0]++ {exit 1}' || fail "Release archive contains duplicate entries."
+  mkdir "$stage/unpacked"
+  tar -xzf "$stage/$archive" -C "$stage/unpacked"
+  for item in prlx-hostd prlx-host-ui parallax version.json README.md LICENSE LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt; do
+    [[ -f "$stage/unpacked/$item" && ! -L "$stage/unpacked/$item" ]] || fail "Release is missing a regular $item file."
+  done
+  for item in prlx-hostd prlx-host-ui; do
+    file "$stage/unpacked/$item" | grep -Eq "Mach-O.*$arch" || fail "Release $item does not match this Mac ($arch)."
+  done
+  grep -Fq '# Parallax macOS launcher' "$stage/unpacked/parallax" || fail "Invalid release launcher."
+  app_home="$HOME/Library/Application Support/Parallax"
+  local_bin="$HOME/.local/bin"
+  launcher="$local_bin/parallax"
+  if [[ -e "$launcher" || -L "$launcher" ]]; then
+    [[ -f "$launcher" && ! -L "$launcher" ]] && grep -Fq '# Parallax macOS launcher' "$launcher" ||
+      fail "An existing command at $launcher is not a Parallax macOS launcher; move it aside first."
+  fi
+  mkdir -p "$app_home/bin" "$app_home/LICENSES" "$local_bin"
+  install -m 0755 "$stage/unpacked/prlx-hostd" "$app_home/bin/prlx-hostd"
+  install -m 0755 "$stage/unpacked/prlx-host-ui" "$app_home/bin/prlx-host-ui"
+  install -m 0644 "$stage/unpacked/version.json" "$app_home/version.json"
+  install -m 0644 "$stage/unpacked/README.md" "$app_home/README.md"
+  install -m 0644 "$stage/unpacked/LICENSE" "$app_home/LICENSE"
+  install -m 0644 "$stage/unpacked/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$app_home/LICENSES/Ubuntu-Font-Licence-1.0.txt"
+  install -m 0644 "$stage/unpacked/LICENSES/NotoSansThai-OFL-1.1.txt" "$app_home/LICENSES/NotoSansThai-OFL-1.1.txt"
+  install -m 0755 "$stage/unpacked/parallax" "$launcher"
+  say "Installed experimental macOS host for this user."
+  printf '\nOpen the host UI:  "%s"\n' "$launcher"
+  printf 'Daemon help:       "%s" host --help\n' "$launcher"
+  printf 'Check installation: "%s" doctor\n' "$launcher"
+  printf 'Grant Screen Recording permission to Terminal or the process launching Parallax.\n'
+  printf 'The preview is not Developer ID signed or notarized.\n'
+  case ":$PATH:" in *":$local_bin:"*) ;; *) printf 'Add %s to PATH to run parallax by name.\n' "$local_bin" ;; esac
+  rm -rf -- "$stage"
+  trap - EXIT
+  if [[ "$RUN_AFTER_INSTALL" -eq 1 ]]; then exec "$launcher"; fi
 }
 
 check_debian_like() {
@@ -235,6 +363,10 @@ maybe_run_ui() {
 
 main() {
   parse_args "$@"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    install_macos
+    return
+  fi
   check_debian_like
   resolve_sudo
   if [[ "$MODE" != cargo && "$EUID" != 0 ]]; then

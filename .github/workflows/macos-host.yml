@@ -2,7 +2,7 @@ name: macOS host build
 
 on:
   push:
-    branches: [feature/quest-cable-downloads, fix/150-release-validation]
+    branches: [feature/quest-cable-downloads, fix/150-release-validation, feature/159-secure-streaming]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -16,12 +16,24 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            runtime: homebrew
+          - runner: macos-15-intel
+            arch: x86_64
+            runtime: macports
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Verify runner architecture
+        run: test "$(uname -m)" = "${{ matrix.arch }}"
       - name: Set release deployment timestamp
         env:
           MANUAL_DEPLOYED_AT: ${{ inputs.deployed_at }}
@@ -34,39 +46,67 @@ jobs:
             deployed_at="$MANUAL_DEPLOYED_AT"
           fi
           echo "PARALLAX_DEPLOYED_AT=$deployed_at" >> "$GITHUB_ENV"
-      - name: Install FFmpeg and pkg-config
+      - name: Install Homebrew build dependencies
+        if: matrix.runtime == 'homebrew'
         run: brew install ffmpeg@7 openssl@3 pkg-config
+      - name: Install MacPorts binary build dependencies
+        if: matrix.runtime == 'macports'
+        run: |
+          pkg="$RUNNER_TEMP/MacPorts-2.11.6-15-Sequoia.pkg"
+          curl --proto '=https' --tlsv1.2 -fsSL https://distfiles.macports.org/MacPorts/MacPorts-2.11.6-15-Sequoia.pkg -o "$pkg"
+          echo "4bd5abbccfaa8f962cc3b93622919e8e3edd0f3635454a6d314b41fad09832f8  $pkg" | shasum -a 256 -c -
+          sudo installer -pkg "$pkg" -target /
+          sudo /opt/local/bin/port -N selfupdate
+          sudo /opt/local/bin/port -b -N install ffmpeg7 openssl3 pkgconfig
       - name: Build host binaries
         working-directory: host
         run: |
-          export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
-          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          export OPENSSL_DIR="$(brew --prefix openssl@3)"
-          ffmpeg -version | head -1
+          if [[ "${{ matrix.runtime }}" == macports ]]; then
+            export PATH="/opt/local/libexec/ffmpeg7/bin:/opt/local/bin:$PATH"
+            export PKG_CONFIG_PATH="/opt/local/libexec/ffmpeg7/lib/pkgconfig:/opt/local/libexec/openssl3/lib/pkgconfig:/opt/local/lib/pkgconfig"
+            export OPENSSL_DIR="/opt/local/libexec/openssl3"
+          else
+            export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+            export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            export OPENSSL_DIR="$(brew --prefix openssl@3)"
+          fi
           pkg-config --modversion libavcodec
           cargo build --locked --release --jobs 2 --bin prlx-hostd --bin prlx-host-ui
           cargo test --locked --release --jobs 2 --lib version_http::tests::serves_version_only_on_loopback
-      - name: Check daemon help
+      - name: Package experimental release and checksum
         run: |
-          host/target/release/prlx-hostd --help | grep -F 'Usage: prlx-hostd'
-      - name: Package experimental preview
-        run: |
-          stage="$RUNNER_TEMP/parallax-macos-preview"
+          stage="$RUNNER_TEMP/parallax-macos-release"
           mkdir -p "$stage"
           cp host/target/release/prlx-hostd host/target/release/prlx-host-ui "$stage/"
-          cp README.md "$stage/README.md"
-          cat > "$stage/PREVIEW.txt" <<'EOF'
-          Experimental macOS preview; physical capture has not been validated.
-          Requires Homebrew FFmpeg 7 and its dependencies: brew install ffmpeg@7
-          Add the FFmpeg 7 bin directory to PATH before running the host:
-            export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
-          These binaries are not Developer ID signed or notarized. They are linked
-          to Homebrew libraries and are not a self-contained distribution.
-          EOF
+          cp packaging/templates/parallax-wrapper-macos.sh "$stage/parallax"
+          cp README.md LICENSE "$stage/"
+          mkdir "$stage/LICENSES"
+          cp LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt "$stage/LICENSES/"
+          cargo metadata --locked --no-deps --format-version 1 --manifest-path host/Cargo.toml | \
+            python3 -c 'import json,os,sys; data=json.load(sys.stdin); pkg=next(p for p in data["packages"] if p["name"]=="host"); print(json.dumps({"version":pkg["version"],"deployed_at":os.environ.get("PARALLAX_DEPLOYED_AT") or None}))' > "$stage/version.json"
+          cat > "$stage/PREVIEW.txt" <<'NOTE'
+          Experimental macOS preview. The binaries are not Developer ID signed or notarized.
+          Physical capture requires Screen Recording permission for the launching process.
+          Intel binaries require MacPorts ffmpeg7 and openssl3 in /opt/local.
+          Apple Silicon binaries require Homebrew ffmpeg@7 and openssl@3 in /opt/homebrew.
+          NOTE
           otool -L "$stage/prlx-hostd" "$stage/prlx-host-ui" | tee "$stage/dependencies.txt"
-          tar -czf "host/target/parallax-macos-experimental-$(uname -m).tar.gz" -C "$stage" .
+          if [[ "${{ matrix.runtime }}" == macports ]]; then
+            grep -F '/opt/local/libexec/ffmpeg7/lib/' "$stage/dependencies.txt"
+            grep -F '/opt/local/libexec/openssl3/lib/' "$stage/dependencies.txt"
+          else
+            grep -F '/opt/homebrew/opt/ffmpeg@7/' "$stage/dependencies.txt"
+            grep -F '/opt/homebrew/opt/openssl@3/' "$stage/dependencies.txt"
+          fi
+          archive="parallax-macos-experimental-${{ matrix.arch }}.tar.gz"
+          tar -czf "host/target/$archive" -C "$stage" .
+          (cd host/target && shasum -a 256 "$archive" > "$archive.sha256")
+      - name: Test fresh and repeat installation from local release fixture
+        run: bash packaging/test-macos-install.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: parallax-macos-experimental
-          path: host/target/parallax-macos-experimental-*.tar.gz
+          name: parallax-macos-experimental-${{ matrix.arch }}
+          path: |
+            host/target/parallax-macos-experimental-${{ matrix.arch }}.tar.gz
+            host/target/parallax-macos-experimental-${{ matrix.arch }}.tar.gz.sha256
           if-no-files-found: error
