@@ -46,7 +46,8 @@ cmp "$app_home/bin/prlx-host-ui" "$fixture/expected/prlx-host-ui"
 cmp "$app_home/bin/usb.py" "$root/packaging/usb.py"
 app_bundle="$fixture/home/Applications/Parallax Host.app"
 test -x "$app_bundle/Contents/MacOS/parallax-host"
-cmp "$app_bundle/Contents/MacOS/parallax-host" "$fixture/expected/parallax-app-launcher"
+# The installer signs the bundle, which changes its Mach-O executable. Verify
+# its architecture, bundle signature and actual launcher behavior below instead.
 cmp "$fixture/expected/parallax-logo.png" "$root/page/assets/img/logo.png"
 file "$app_bundle/Contents/MacOS/parallax-host" | grep -F "$arch"
 test -s "$app_bundle/Contents/Resources/AppIcon.icns"
