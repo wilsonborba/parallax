@@ -164,7 +164,10 @@ class H264StreamReceiver(
                                 while (isActive) {
                                     val index = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
                                     if (index >= 0) {
-                                        decoder.releaseOutputBuffer(index, true)
+                                        val isVideoFrame = info.size > 0 &&
+                                            (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                                        decoder.releaseOutputBuffer(index, isVideoFrame)
+                                        if (!isVideoFrame) continue
                                         val now = System.nanoTime()
                                         if (progress.rendered(now)) {
                                             logger.info(TAG, "First frame decoded", mapOf("streamId" to streamId, "firstFrameMs" to progress.firstFrameMs))

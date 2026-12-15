@@ -536,7 +536,7 @@ class StreamSessionService(
             ownedStreams.fail(streamId, stop = { id ->
                 try {
                     session?.stopStream(id)
-                } catch (error: IllegalStateException) {
+                } catch (error: ControlClient.ControlOperationException) {
                     // The host can report that this worker already failed or exited;
                     // the remaining workers on this healthy control session stay alive.
                     logger.warn(TAG, "Host reported failed stream stopped", mapOf("streamId" to id, "error" to error.message))

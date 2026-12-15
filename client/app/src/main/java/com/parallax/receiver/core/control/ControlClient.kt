@@ -121,6 +121,8 @@ class ControlClient(
         }
     }
 
+    class ControlOperationException(message: String) : IllegalStateException(message)
+
     class ControlSession(
         private val socket: Socket,
         private val pairingToken: String,
@@ -149,7 +151,7 @@ class ControlClient(
             val response = readFrame()
             when (response.messageType) {
                 MessageType.StreamStopped -> Unit
-                MessageType.Error -> throw IllegalStateException(response.payload.decodeToString())
+                MessageType.Error -> throw ControlOperationException(response.payload.decodeToString())
                 else -> throw IllegalStateException("Unexpected response to stop stream: ${response.messageType}")
             }
         }
