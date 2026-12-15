@@ -5,6 +5,7 @@
 ### Bug Fixes
 
 - Align responsive navigation and show desktop tabs directly
+- Link the experimental Apple Silicon download
 
 ## v0.2.0 - 2026-12-15
 
