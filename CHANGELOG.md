@@ -4,6 +4,8 @@
 
 ### Bug Fixes
 
+- Build the preview against Homebrew FFmpeg 7
+- Preserve menu input above package downloads
 - Validate host binaries on the current macOS runner
 - Ship the Linux daemon and its desktop runtime dependencies
 
