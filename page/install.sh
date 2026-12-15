@@ -231,7 +231,7 @@ install_macos() {
   mkdir "$new_home"
   if [[ -d "$app_home" ]]; then
     PRLX_TXN_HAD_RUNTIME=1
-    cp -RP "$app_home/." "$new_home/"
+    cp -pRP "$app_home/." "$new_home/"
   fi
   [[ ! -d "$app_bundle" ]] || PRLX_TXN_HAD_APP=1
   if [[ -f "$launcher" ]]; then
