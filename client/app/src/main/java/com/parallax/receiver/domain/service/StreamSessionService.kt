@@ -1,5 +1,6 @@
 package com.parallax.receiver.domain.service
 
+import com.parallax.receiver.core.config.USB_CONTROL_PORT
 import android.view.Surface
 import com.parallax.receiver.core.control.ControlClient
 import com.parallax.receiver.core.logging.Logger
@@ -22,7 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class StreamSessionService(
-    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1)),
     private val connectionDelayMillis: Long = 750L,
     private val settingsStore: SettingsStore,
     private val streamReceiver: H264StreamReceiver = H264StreamReceiver(),
@@ -57,6 +58,8 @@ class StreamSessionService(
     private var pendingStartConfig: StreamConfig? = null
     private var controlSession: ControlClient.ControlSession? = null
     private var resumeOnSurfaceAvailable: Boolean = false
+    private var sessionGeneration = 0L
+    private var primaryReceiverGeneration = 0L
 
     val uiState: StateFlow<UiState> = mutableState.asStateFlow()
 
@@ -73,7 +76,17 @@ class StreamSessionService(
     }
 
     fun startStream(config: StreamConfig) {
+        coroutineScope.launch { handleStartStream(config) }
+    }
+
+    private fun handleStartStream(config: StreamConfig) {
         connectionJob?.cancel()
+        sessionGeneration++
+        primaryReceiverGeneration++
+        resumeOnSurfaceAvailable = false
+        streamReceiver.stop()
+        stopAllExtraReceivers()
+        stopControlSession()
         pendingStartConfig = config
         logger.info(
             TAG,
@@ -92,6 +105,8 @@ class StreamSessionService(
                 pairingToken = config.pairingToken,
                 controlPort = config.controlPort,
                 videoDimensions = null,
+                receiverRunning = false,
+                monitorPanels = emptyList(),
             )
         }
         connectionJob = coroutineScope.launch {
@@ -120,7 +135,14 @@ class StreamSessionService(
     }
 
     fun stopStream() {
+        coroutineScope.launch { handleStopStream() }
+    }
+
+    private fun handleStopStream() {
         connectionJob?.cancel()
+        sessionGeneration++
+        primaryReceiverGeneration++
+        resumeOnSurfaceAvailable = false
         streamReceiver.stop()
         stopAllExtraReceivers()
         stopControlSession()
@@ -130,26 +152,27 @@ class StreamSessionService(
                 streamState = StreamState(StreamState.Status.Idle),
                 videoDimensions = null,
                 receiverRunning = false,
+                monitorPanels = emptyList(),
             )
         }
         appendDebugLog("info", "Stream stopped by user.")
     }
 
     fun setRenderSurface(streamId: Int, surface: Surface) {
+        coroutineScope.launch { handleSetRenderSurface(streamId, surface) }
+    }
+
+    private fun handleSetRenderSurface(streamId: Int, surface: Surface) {
         if (streamId != 1) {
-            extraRenderSurfaces[streamId] = surface
-            val config = pendingStartConfig ?: mutableState.value.config
-            if (controlSession == null && !openControlSession(config)) {
-                return
+            if (extraRenderSurfaces.put(streamId, surface) !== surface) {
+                extraReceivers.remove(streamId)?.stop()
             }
-            if (ensureStreamStarted(streamId)) {
-                startExtraReceiver(streamId, config, surface)
-                mutableState.update { current ->
-                    current.copy(streamState = StreamState(StreamState.Status.Streaming))
-                }
-                updateReceiverRunningState()
-            }
+            reconcileExtraReceivers(mutableState.value.config)
             return
+        }
+        if (renderSurface !== surface && streamReceiver.isRunning()) {
+            primaryReceiverGeneration++
+            streamReceiver.stop()
         }
         renderSurface = surface
         if (streamReceiver.isRunning()) {
@@ -180,6 +203,7 @@ class StreamSessionService(
         when (mutableState.value.streamState.status) {
             StreamState.Status.Idle -> Unit
             StreamState.Status.Connecting -> {
+                connectionJob?.cancel()
                 if (controlSession == null) {
                     val sessionReady = openControlSession(config)
                     if (!sessionReady) {
@@ -213,34 +237,30 @@ class StreamSessionService(
                 startReceiver(config, surface)
                 refreshTopologyIfPossible()
             }
-            StreamState.Status.Error -> {
-                val sessionReady = openControlSession(config)
-                if (!sessionReady) {
-                    return
-                }
-                if (!ensureStreamStarted(1)) {
-                    return
-                }
-                startReceiver(config, surface)
-                refreshTopologyIfPossible()
-            }
+            StreamState.Status.Error -> Unit
         }
     }
 
-    fun clearRenderSurface(streamId: Int) {
+    fun clearRenderSurface(streamId: Int, surface: Surface) {
+        coroutineScope.launch { handleClearRenderSurface(streamId, surface) }
+    }
+
+    private fun handleClearRenderSurface(streamId: Int, surface: Surface) {
         if (streamId != 1) {
+            if (extraRenderSurfaces[streamId] !== surface) return
             extraRenderSurfaces.remove(streamId)
             extraReceivers.remove(streamId)?.stop()
             updateReceiverRunningState()
             return
         }
+        if (renderSurface !== surface) return
         renderSurface = null
         val currentStatus = mutableState.value.streamState.status
         val shouldResumeOnSurface = currentStatus == StreamState.Status.Streaming ||
             currentStatus == StreamState.Status.Connecting
         resumeOnSurfaceAvailable = shouldResumeOnSurface
+        primaryReceiverGeneration++
         streamReceiver.stop()
-        stopAllExtraReceivers()
         updateReceiverRunningState()
         if (shouldResumeOnSurface) {
             return
@@ -378,7 +398,15 @@ class StreamSessionService(
 
     private fun startReceiver(config: StreamConfig, surface: Surface) {
         try {
-            streamReceiver.start(config.streamPort, surface, streamId = 1L)
+            val generation = sessionGeneration
+            val receiverGeneration = ++primaryReceiverGeneration
+            streamReceiver.start(config.streamPort, surface, streamId = 1L, cable = config.host == "127.0.0.1" && config.controlPort == USB_CONTROL_PORT) { reason ->
+                coroutineScope.launch {
+                    if (generation == sessionGeneration && receiverGeneration == primaryReceiverGeneration && renderSurface === surface) {
+                        mutableState.update { it.copy(streamState = StreamState(StreamState.Status.Error, reason), receiverRunning = false) }
+                    }
+                }
+            }
             reconcileExtraReceivers(config)
             updateReceiverRunningState()
         } catch (e: Exception) {
@@ -402,7 +430,15 @@ class StreamSessionService(
     private fun startExtraReceiver(streamId: Int, config: StreamConfig, surface: Surface) {
         val receiver = extraReceivers.getOrPut(streamId) { H264StreamReceiver() }
         val port = streamPortFor(streamId, config.streamPort)
-        receiver.start(port, surface, streamId = streamId.toLong())
+        val generation = sessionGeneration
+        receiver.start(port, surface, streamId = streamId.toLong(), cable = config.host == "127.0.0.1" && config.controlPort == USB_CONTROL_PORT) { reason ->
+            coroutineScope.launch {
+                if (generation == sessionGeneration && extraRenderSurfaces[streamId] === surface) {
+                    mutableState.update { it.copy(topologyStatus = "Monitor $streamId: $reason") }
+                    updateReceiverRunningState()
+                }
+            }
+        }
     }
 
     private fun openControlSession(config: StreamConfig): Boolean {
@@ -456,6 +492,9 @@ class StreamSessionService(
         val session = controlSession ?: return
         controlSession = null
         try {
+            for (panel in mutableState.value.monitorPanels.filter { it.running }) {
+                session.stopStream(panel.streamId)
+            }
             session.stopStream()
         } catch (e: Exception) {
             logger.warn(TAG, "Failed to stop control session", mapOf("error" to e.message, "exception" to e))
@@ -640,45 +679,14 @@ class StreamSessionService(
         if (attached?.running == true) {
             return "Monitor $displayId already running."
         }
-        return try {
-            session.setStreamConfig(streamId = streamId, displayId = displayId)
-            session.startStream(streamId)
-            null
-        } catch (e: Exception) {
-            if (isStreamNotFoundError(e) && streamId != 1) {
-                // Fallback for current single-stream host: bind to stream 1.
-                session.setStreamConfig(streamId = 1)
-                session.startStream(1)
-                "Host single-stream fallback: $displayId bound to stream 1."
-            } else {
-                throw e
-            }
-        }
+        session.setStreamConfig(streamId = streamId, displayId = displayId)
+        session.startStream(streamId)
+        return null
     }
 
     private fun stopMonitorByDisplay(session: ControlClient.ControlSession, displayId: String) {
-        val streams = session.listStreams()
-        val attached = streams.firstOrNull { it.displayId == displayId && it.running }
-        if (attached != null) {
-            session.stopStream(attached.streamId)
-            return
-        }
-
-        val streamId = parseStreamIdFromDisplayId(displayId) ?: 1
-        try {
-            session.stopStream(streamId)
-        } catch (e: Exception) {
-            if (isStreamNotFoundError(e) && streamId != 1) {
-                session.stopStream(1)
-            } else {
-                throw e
-            }
-        }
-    }
-
-    private fun isStreamNotFoundError(error: Exception): Boolean {
-        val message = error.message?.lowercase() ?: return false
-        return message.contains("stream_id not found")
+        val attached = session.listStreams().firstOrNull { it.displayId == displayId && it.running }
+        if (attached != null) session.stopStream(attached.streamId)
     }
 
     private fun isRecoverableControlError(error: Exception): Boolean {
@@ -695,13 +703,13 @@ class StreamSessionService(
         val transientClient = ControlClient(pairingToken = pairingToken, logger = logger)
         appendDebugLog(
             "debug",
-            "Topology: opening transient session ${config.host}:${config.controlPort} (no streamPort)",
+            "Topology: opening transient session ${config.host}:${config.controlPort}",
             forwardToHost = false,
         )
         return transientClient.openSession(
             config.host,
             config.controlPort,
-            null,
+            config.streamPort,
         )
     }
 
@@ -773,6 +781,7 @@ class StreamSessionService(
         }
 
         desiredIds.forEach { streamId ->
+            if (extraReceivers[streamId]?.isRunning() == true) return@forEach
             val surface = extraRenderSurfaces[streamId] ?: return@forEach
             if (controlSession == null && !openControlSession(config)) {
                 return

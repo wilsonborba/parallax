@@ -13,7 +13,7 @@ class LocalLandingRepository implements LandingRepository {
             'Open-source. Experimental. Built for the future of spatial computing.',
         primaryCta: 'Get Started',
         secondaryCta: 'View on GitHub',
-        microText: 'Currently in early development (v0.1).',
+        microText: 'Currently in early development (v0.2).',
       ),
       about: AboutContent(
         title: 'What is Parallax?',
@@ -145,7 +145,7 @@ class LocalLandingRepository implements LandingRepository {
         CodeSample(
           title: 'One-command install (Debian/Ubuntu)',
           command:
-              'curl -fsSL https://raw.githubusercontent.com/asodya/parallax/main/install.sh | bash',
+              'curl -fsSL https://parallax.asodya.com/install.sh | bash',
           caption:
               'Installs dependencies, binaries, CLI command, and desktop launcher.',
         ),
@@ -157,7 +157,7 @@ class LocalLandingRepository implements LandingRepository {
         CodeSample(
           title: 'Repository install flow',
           command:
-              'git clone https://github.com/asodya/parallax.git\ncd parallax\n./packaging/install-debian.sh',
+              'git clone https://github.com/wilsonborba/parallax.git\ncd parallax\n./packaging/install-debian.sh',
           caption:
               'Manual alternative for users who want full step-by-step control.',
         ),
@@ -181,7 +181,7 @@ class LocalLandingRepository implements LandingRepository {
       roadmap: RoadmapContent(
         title: 'Project status & roadmap',
         statusLines: [
-          'Early experimental release (v0.1).',
+          'Early experimental release (v0.2).',
           'Actively evolving; stability and latency work ongoing.',
           'Contributions welcome from the community.',
         ],

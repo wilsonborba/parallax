@@ -9,10 +9,19 @@ class AppLocalizationsPt extends AppLocalizations {
   AppLocalizationsPt([String locale = 'pt']) : super(locale);
 
   @override
+  String get navHome => 'Início';
+
+  @override
+  String get navDownload => 'Downloads';
+
+  @override
+  String get navPages => 'Páginas';
+
+  @override
   String get navBrand => 'PARALLAX';
 
   @override
-  String get navBadge => 'EXPERIMENTAL v0.1';
+  String get navBadge => 'EXPERIMENTAL v0.2';
 
   @override
   String get navArchitecture => 'Arquitetura';
@@ -60,7 +69,7 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get heroMicroText =>
-      'Atualmente em estágio inicial de desenvolvimento (v0.1).';
+      'Atualmente em estágio inicial de desenvolvimento (v0.2).';
 
   @override
   String get aboutTitle => 'O que é o Parallax?';
@@ -350,10 +359,10 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get roadmapSubtitle =>
-      'Versão experimental inicial (v0.1). Desenvolvimento ativo para otimização de latência.';
+      'Versão experimental inicial (v0.2). Desenvolvimento ativo para otimização de latência.';
 
   @override
-  String get roadmapStatus1 => 'Versão experimental inicial (v0.1).';
+  String get roadmapStatus1 => 'Versão experimental inicial (v0.2).';
 
   @override
   String get roadmapStatus2 =>
@@ -466,10 +475,19 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
   AppLocalizationsPtBr() : super('pt_BR');
 
   @override
+  String get navHome => 'Início';
+
+  @override
+  String get navDownload => 'Downloads';
+
+  @override
+  String get navPages => 'Páginas';
+
+  @override
   String get navBrand => 'PARALLAX';
 
   @override
-  String get navBadge => 'EXPERIMENTAL v0.1';
+  String get navBadge => 'EXPERIMENTAL v0.2';
 
   @override
   String get navArchitecture => 'Arquitetura';
@@ -517,7 +535,7 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
 
   @override
   String get heroMicroText =>
-      'Atualmente em estágio inicial de desenvolvimento (v0.1).';
+      'Atualmente em estágio inicial de desenvolvimento (v0.2).';
 
   @override
   String get aboutTitle => 'O que é o Parallax?';
@@ -807,10 +825,10 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
 
   @override
   String get roadmapSubtitle =>
-      'Versão experimental inicial (v0.1). Desenvolvimento ativo para otimização de latência.';
+      'Versão experimental inicial (v0.2). Desenvolvimento ativo para otimização de latência.';
 
   @override
-  String get roadmapStatus1 => 'Versão experimental inicial (v0.1).';
+  String get roadmapStatus1 => 'Versão experimental inicial (v0.2).';
 
   @override
   String get roadmapStatus2 =>

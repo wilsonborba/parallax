@@ -2,6 +2,7 @@ use std::env;
 use std::ffi::CString;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use libc::{IPC_CREAT, IPC_PRIVATE, SHM_R, SHM_W, shmat, shmctl, shmdt, shmget};
 use x11::xfixes;
@@ -13,6 +14,8 @@ use crate::display;
 
 // X11 errors are async; MIT-SHM failures (BadShmSeg) can otherwise kill the process.
 // We trap X errors around XShmGetImage and fall back to XGetImage.
+static X11_INIT: OnceLock<bool> = OnceLock::new();
+static ERROR_HANDLER_LOCK: Mutex<()> = Mutex::new(());
 static X11_SHM_ERROR: AtomicBool = AtomicBool::new(false);
 static CURSOR_CAPTURE_LOGGED: AtomicBool = AtomicBool::new(false);
 
@@ -32,7 +35,7 @@ pub struct X11CaptureConfig {
 #[derive(Debug)]
 struct ShmState {
     image: *mut xlib::XImage,
-    info: xshm::XShmSegmentInfo,
+    info: Box<xshm::XShmSegmentInfo>,
 }
 
 #[derive(Debug)]
@@ -59,6 +62,9 @@ pub fn init(config: X11CaptureConfig) -> Result<X11Capture, String> {
         return Err("X11 display cannot be empty".to_string());
     }
 
+    if !*X11_INIT.get_or_init(|| unsafe { xlib::XInitThreads() != 0 }) {
+        return Err("Cannot initialize thread-safe X11 capture".into());
+    }
     let selector = config.display.trim().to_string();
     let region = display::resolve_capture_region(&selector)?;
     let x_display = if selector.starts_with(':') {
@@ -181,6 +187,9 @@ impl X11Capture {
                 }
             };
 
+            let guard = ERROR_HANDLER_LOCK
+                .lock()
+                .map_err(|_| "X11 capture lock poisoned")?;
             X11_SHM_ERROR.store(false, Ordering::SeqCst);
 
             // Install temporary error handler to trap BadShmSeg (and similar) instead of aborting.
@@ -208,7 +217,9 @@ impl X11Capture {
                 xlib::XSetErrorHandler(old_handler);
             }
 
-            if status == 0 || X11_SHM_ERROR.load(Ordering::SeqCst) {
+            let failed = status == 0 || X11_SHM_ERROR.load(Ordering::SeqCst);
+            drop(guard);
+            if failed {
                 eprintln!(
                     "XShmGetImage failed (BadShmSeg or X error). Disabling XShm and falling back to XGetImage."
                 );
@@ -267,7 +278,7 @@ impl X11Capture {
             let mut info = shm.info;
             unsafe {
                 // Best-effort cleanup; ignore failures.
-                xshm::XShmDetach(self.display, &mut info);
+                xshm::XShmDetach(self.display, info.as_mut());
                 xlib::XDestroyImage(shm.image);
                 shmdt(info.shmaddr as *mut _);
             }
@@ -279,7 +290,8 @@ impl X11Capture {
         let visual = unsafe { xlib::XDefaultVisual(self.display, screen) };
         let depth = unsafe { xlib::XDefaultDepth(self.display, screen) } as u32;
 
-        let mut info: xshm::XShmSegmentInfo = unsafe { std::mem::zeroed() };
+        // XShmCreateImage retains this pointer for the lifetime of the image.
+        let mut info: Box<xshm::XShmSegmentInfo> = Box::new(unsafe { std::mem::zeroed() });
 
         let image = unsafe {
             xshm::XShmCreateImage(
@@ -288,7 +300,7 @@ impl X11Capture {
                 depth,
                 xlib::ZPixmap,
                 ptr::null_mut(),
-                &mut info,
+                info.as_mut(),
                 self.width,
                 self.height,
             )
@@ -322,8 +334,19 @@ impl X11Capture {
             (*image).data = info.shmaddr as *mut _;
         }
 
-        let attach_status = unsafe { xshm::XShmAttach(self.display, &mut info) };
-        if attach_status == 0 {
+        let guard = ERROR_HANDLER_LOCK
+            .lock()
+            .map_err(|_| "X11 capture lock poisoned")?;
+        X11_SHM_ERROR.store(false, Ordering::SeqCst);
+        let old_handler = unsafe { xlib::XSetErrorHandler(Some(x11_error_handler)) };
+        let attach_status = unsafe { xshm::XShmAttach(self.display, info.as_mut()) };
+        unsafe {
+            xlib::XSync(self.display, xlib::False);
+            xlib::XSetErrorHandler(old_handler);
+        }
+        let failed = attach_status == 0 || X11_SHM_ERROR.load(Ordering::SeqCst);
+        drop(guard);
+        if failed {
             unsafe {
                 xlib::XDestroyImage(image);
                 shmdt(info.shmaddr as *mut _);
