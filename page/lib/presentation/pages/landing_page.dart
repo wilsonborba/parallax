@@ -14,12 +14,16 @@ import "../widgets/parallax_header.dart";
 import "../widgets/quest_showcase_section.dart";
 import "../widgets/section_header.dart";
 
-// Baked in at build time via --dart-define=BUILD_TIMESTAMP="YYYY-MM-DD HH:MM +07"
-// Falls back to 'dev build' when running locally with `flutter run`.
-const String _kBuildTimestamp = String.fromEnvironment(
-  'BUILD_TIMESTAMP',
-  defaultValue: 'dev build',
-);
+// Release values are embedded at build time, so the footer also works offline.
+const _version = String.fromEnvironment('PARALLAX_VERSION', defaultValue: '0.3.0');
+const _deployedAt = String.fromEnvironment('PARALLAX_DEPLOYED_AT');
+String get _buildLabel {
+  final date = DateTime.tryParse(_deployedAt);
+  if (date == null) return 'v$_version · Development';
+  final ict = date.toUtc().add(const Duration(hours: 7));
+  String pad(int value) => value.toString().padLeft(2, '0');
+  return 'v$_version · ${ict.year}-${pad(ict.month)}-${pad(ict.day)} ${pad(ict.hour)}:${pad(ict.minute)}:${pad(ict.second)} ICT';
+}
 
 enum LandingTab { home, quest, features, architecture, setup, protocol, roadmap, community, download }
 
@@ -135,7 +139,7 @@ class _LandingPageState extends State<LandingPage> {
                               const SizedBox(height: 10),
                               // Bottom line: deploy timestamp in Bangkok time (ICT UTC+7)
                               Text(
-                                "$_kBuildTimestamp ICT (UTC+7)",
+                                _buildLabel,
                                 style: theme.textTheme.labelSmall?.copyWith(
                                   color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
                                   letterSpacing: 0.8,
@@ -1502,7 +1506,7 @@ class _Downloads extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context)!;
-    const release = 'https://github.com/wilsonborba/parallax/releases/download/v0.2.0';
+    const release = 'https://github.com/wilsonborba/parallax/releases/download/v$_version';
     return _SectionContainer(child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1510,7 +1514,7 @@ class _Downloads extends StatelessWidget {
         const SizedBox(height: 24),
         for (final (label, file) in [
           ('Meta Quest · Android 10+ (.apk)', 'parallax-quest.apk'),
-          ('Debian 13 · Linux x86-64 (.deb)', 'parallax-host_0.2.0_amd64.deb'),
+          ('Debian 13 · Linux x86-64 (.deb)', 'parallax-host_${_version}_amd64.deb'),
           ('macOS · Apple Silicon (Experimental)', 'parallax-macos-experimental-arm64.tar.gz'),
         ])
           Padding(padding: const EdgeInsets.only(bottom: 16), child:
