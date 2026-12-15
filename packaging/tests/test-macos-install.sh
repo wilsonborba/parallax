@@ -15,7 +15,8 @@ cleanup() {
   rm -rf -- "$fixture"
 }
 trap cleanup EXIT
-mkdir -p "$fixture/www" "$fixture/home" "$fixture/work"
+mkdir -p "$fixture/www" "$fixture/home" "$fixture/work" "$fixture/expected"
+tar -xzf "$root/host/target/$archive" -C "$fixture/expected"
 cp "$root/install.sh" "$fixture/www/install.sh"
 cp "$root/host/target/$archive" "$root/host/target/$archive.sha256" "$fixture/www/"
 cmp "$root/install.sh" "$root/page/install.sh"
@@ -40,8 +41,31 @@ run_installer
 launcher="$fixture/home/.local/bin/parallax"
 app_home="$fixture/home/Library/Application Support/Parallax"
 test -x "$launcher"
-cmp "$app_home/bin/prlx-hostd" "$root/host/target/release/prlx-hostd"
-cmp "$app_home/bin/prlx-host-ui" "$root/host/target/release/prlx-host-ui"
+cmp "$app_home/bin/prlx-hostd" "$fixture/expected/prlx-hostd"
+cmp "$app_home/bin/prlx-host-ui" "$fixture/expected/prlx-host-ui"
+cmp "$app_home/bin/usb.py" "$root/packaging/usb.py"
+app_bundle="$fixture/home/Applications/Parallax Host.app"
+test -x "$app_bundle/Contents/MacOS/parallax-host"
+cmp "$app_bundle/Contents/MacOS/parallax-host" "$fixture/expected/parallax-app-launcher"
+cmp "$fixture/expected/parallax-logo.png" "$root/page/assets/img/logo.png"
+file "$app_bundle/Contents/MacOS/parallax-host" | grep -F "$arch"
+test -s "$app_bundle/Contents/Resources/AppIcon.icns"
+plutil -lint "$app_bundle/Contents/Info.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Contents/Info.plist")" == com.asodya.parallax.host ]]
+HOME="$fixture/home" "$launcher" usb --help | grep -F 'Usage: parallax usb'
+HOME="$fixture/home" "$launcher" ui --help | grep -F 'Usage: prlx-host-ui'
+HOME="$fixture/home" "$app_bundle/Contents/MacOS/parallax-host" --help | grep -F 'Usage: prlx-host-ui'
+mkdir "$fixture/usb-bin"
+printf '#!/bin/sh\nexit 0\n' > "$fixture/usb-bin/adb"
+printf '#!/bin/sh\nprintf "USB_HELPER=%%s\\n" "$1"\n' > "$fixture/usb-bin/python3"
+chmod +x "$fixture/usb-bin/adb" "$fixture/usb-bin/python3"
+HOME="$fixture/home" PATH="$fixture/usb-bin:$PATH" "$launcher" usb | grep -F "USB_HELPER=$app_home/bin/usb.py"
+# Finder and terminals need not inherit Android SDK platform-tools in PATH.
+mkdir -p "$fixture/home/Library/Android/sdk/platform-tools" "$fixture/minimal-bin"
+cp "$fixture/usb-bin/adb" "$fixture/home/Library/Android/sdk/platform-tools/adb"
+cp "$fixture/usb-bin/python3" "$fixture/minimal-bin/python3"
+ln -s /bin/bash "$fixture/minimal-bin/bash"
+HOME="$fixture/home" PATH="$fixture/minimal-bin" "$launcher" usb | grep -F "USB_HELPER=$app_home/bin/usb.py"
 cmp "$app_home/LICENSE" "$root/LICENSE"
 cmp "$app_home/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$root/LICENSES/Ubuntu-Font-Licence-1.0.txt"
 cmp "$app_home/LICENSES/NotoSansThai-OFL-1.1.txt" "$root/LICENSES/NotoSansThai-OFL-1.1.txt"
@@ -89,5 +113,5 @@ printf '%064d  %s\n' 0 "$archive" > "$fixture/www/$archive.sha256"
 if run_installer >"$fixture/bad-checksum.log" 2>&1; then
   echo 'Installer accepted a bad checksum' >&2; exit 1
 fi
-cmp "$app_home/bin/prlx-hostd" "$root/host/target/release/prlx-hostd"
+cmp "$app_home/bin/prlx-hostd" "$fixture/expected/prlx-hostd"
 echo "macOS $arch fresh/repeat install, checksum and native startup checks passed."

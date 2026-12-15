@@ -44,8 +44,9 @@ Environment overrides:
   PARALLAX_WORK_DIR
 
 On macOS, the default mode installs the experimental release for
-this user. Apple Silicon requires Homebrew; Intel requires MacPorts. FFmpeg 7 and
-Screen Recording permission are required.
+this user. Apple Silicon requires Homebrew FFmpeg 7 and OpenSSL 3; Intel includes
+its runtime. Screen Recording permission is required. For USB, install Android SDK
+Platform-Tools (adb) and Python 3.
 USAGE
 }
 
@@ -105,8 +106,10 @@ install_macos() {
   need_cmd tar || fail "tar is required."
   need_cmd shasum || fail "shasum is required."
   need_cmd file || fail "file is required."
+  need_cmd sips || fail "macOS sips is required to create the application icon."
+  need_cmd iconutil || fail "macOS iconutil is required to create the application icon."
 
-  local brew_bin base stage archive checksum expected actual app_home local_bin launcher item
+  local brew_bin base stage archive checksum expected actual app_home local_bin launcher item app_bundle icons size scale
   base="$(mac_release_base)"
   if [[ "$arch" == arm64 ]]; then
     brew_bin="$(mac_brew)"
@@ -116,23 +119,7 @@ install_macos() {
     fi
     "$brew_bin" --prefix --installed openssl@3 >/dev/null 2>&1 ||
       fail "Homebrew OpenSSL 3 is required. Run: brew install openssl@3"
-  else
-    [[ -x /opt/local/bin/port ]] || fail "MacPorts is required for Intel Macs. Install it from https://www.macports.org/install.php, then rerun this installer."
-    if [[ ! -r /opt/local/libexec/ffmpeg7/lib/libavcodec.61.dylib ]]; then
-      say "Installing the MacPorts FFmpeg 7 binary package (sudo may ask for your password)..."
-      if sudo -n true >/dev/null 2>&1; then
-        sudo -n /opt/local/bin/port -b install ffmpeg7 ||
-          fail "A binary FFmpeg 7 package could not be installed. Run: sudo port -b install ffmpeg7"
-      elif [[ -t 2 ]]; then
-        sudo /opt/local/bin/port -b install ffmpeg7 </dev/tty ||
-          fail "A binary FFmpeg 7 package could not be installed. Run: sudo port -b install ffmpeg7"
-      else
-        fail "Install the binary runtime in an interactive terminal first: sudo port -b install ffmpeg7"
-      fi
-    fi
-    [[ -r /opt/local/libexec/ffmpeg7/lib/libavcodec.61.dylib ]] || fail "MacPorts FFmpeg 7 libraries are missing."
-    [[ -r /opt/local/libexec/openssl3/lib/libssl.3.dylib && -r /opt/local/libexec/openssl3/lib/libcrypto.3.dylib ]] ||
-      fail "MacPorts OpenSSL 3 is required. Run: sudo port -b install openssl3"
+
   fi
   archive="parallax-macos-experimental-$arch.tar.gz"
   stage="$(mktemp -d "${TMPDIR:-/tmp}/parallax-install.XXXXXXXX")"
@@ -155,7 +142,7 @@ install_macos() {
   # Restrict extraction to the exact release layout. Reject links before install.
   tar -tzf "$stage/$archive" | while IFS= read -r item; do
     case "$item" in
-      ./|./prlx-hostd|./prlx-host-ui|./parallax|./version.json|./README.md|./LICENSE|./PREVIEW.txt|./dependencies.txt|./LICENSES/|./LICENSES/Ubuntu-Font-Licence-1.0.txt|./LICENSES/NotoSansThai-OFL-1.1.txt) ;;
+      ./|./prlx-hostd|./prlx-host-ui|./parallax|./parallax-app-launcher|./usb.py|./parallax-logo.png|./ffmpeg|./version.json|./README.md|./LICENSE|./PREVIEW.txt|./dependencies.txt|./LICENSES/|./LICENSES/Ubuntu-Font-Licence-1.0.txt|./LICENSES/NotoSansThai-OFL-1.1.txt|./LICENSES/FFmpeg-COPYING.GPLv3|./LICENSES/x264-COPYING|./LICENSES/OpenSSL-APACHE-2.0.txt|./LICENSES/Intel-runtime-SOURCES.txt|./lib/|./lib/libavcodec.61.dylib|./lib/libavdevice.61.dylib|./lib/libavfilter.10.dylib|./lib/libavformat.61.dylib|./lib/libavutil.59.dylib|./lib/libswresample.5.dylib|./lib/libswscale.8.dylib|./lib/libx264.165.dylib) ;;
       *) fail "Unexpected file in release archive: $item" ;;
     esac
   done
@@ -165,12 +152,18 @@ install_macos() {
   tar -tzf "$stage/$archive" | awk 'seen[$0]++ {exit 1}' || fail "Release archive contains duplicate entries."
   mkdir "$stage/unpacked"
   tar -xzf "$stage/$archive" -C "$stage/unpacked"
-  for item in prlx-hostd prlx-host-ui parallax version.json README.md LICENSE LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt; do
+  for item in prlx-hostd prlx-host-ui parallax-app-launcher parallax usb.py parallax-logo.png version.json README.md LICENSE LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt; do
     [[ -f "$stage/unpacked/$item" && ! -L "$stage/unpacked/$item" ]] || fail "Release is missing a regular $item file."
   done
-  for item in prlx-hostd prlx-host-ui; do
+  for item in prlx-hostd prlx-host-ui parallax-app-launcher; do
     file "$stage/unpacked/$item" | grep -Eq "Mach-O.*$arch" || fail "Release $item does not match this Mac ($arch)."
   done
+  if [[ "$arch" == x86_64 ]]; then
+    for item in ffmpeg lib/libavcodec.61.dylib lib/libavdevice.61.dylib lib/libavfilter.10.dylib lib/libavformat.61.dylib lib/libavutil.59.dylib lib/libswresample.5.dylib lib/libswscale.8.dylib lib/libx264.165.dylib LICENSES/FFmpeg-COPYING.GPLv3 LICENSES/x264-COPYING LICENSES/OpenSSL-APACHE-2.0.txt LICENSES/Intel-runtime-SOURCES.txt; do
+      [[ -f "$stage/unpacked/$item" && ! -L "$stage/unpacked/$item" ]] || fail "Release is missing a regular $item file."
+    done
+    file "$stage/unpacked/ffmpeg" | grep -Eq 'Mach-O.*x86_64' || fail "Release FFmpeg does not match this Mac."
+  fi
   grep -Fq '# Parallax macOS launcher' "$stage/unpacked/parallax" || fail "Invalid release launcher."
   app_home="$HOME/Library/Application Support/Parallax"
   local_bin="$HOME/.local/bin"
@@ -179,17 +172,66 @@ install_macos() {
     [[ -f "$launcher" && ! -L "$launcher" ]] && grep -Fq '# Parallax macOS launcher' "$launcher" ||
       fail "An existing command at $launcher is not a Parallax macOS launcher; move it aside first."
   fi
-  mkdir -p "$app_home/bin" "$app_home/LICENSES" "$local_bin"
+  app_bundle="$HOME/Applications/Parallax Host.app"
+  if [[ -e "$app_bundle" || -L "$app_bundle" ]]; then
+    [[ -d "$app_bundle" && ! -L "$app_bundle" && -f "$app_bundle/Contents/Info.plist" && ! -L "$app_bundle/Contents/Info.plist" ]] &&
+      grep -Fq '<string>com.asodya.parallax.host</string>' "$app_bundle/Contents/Info.plist" ||
+      fail "An existing application at $app_bundle is not a Parallax Host installation; move it aside first."
+  fi
+  # Build the Finder entry in staging first. The shell entry resolves the
+  # existing user-local launcher at runtime, including paths containing spaces.
+  mkdir -p "$stage/Parallax Host.app/Contents/MacOS" "$stage/Parallax Host.app/Contents/Resources"
+  cat > "$stage/Parallax Host.app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.asodya.parallax.host</string>
+<key>CFBundleName</key><string>Parallax Host</string>
+<key>CFBundleDisplayName</key><string>Parallax Host</string>
+<key>CFBundleExecutable</key><string>parallax-host</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+  install -m 0755 "$stage/unpacked/parallax-app-launcher" "$stage/Parallax Host.app/Contents/MacOS/parallax-host"
+  icons="$stage/AppIcon.iconset"
+  mkdir "$icons"
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$stage/unpacked/parallax-logo.png" --out "$icons/icon_${size}x${size}.png" >/dev/null
+    scale=$((size * 2))
+    sips -z "$scale" "$scale" "$stage/unpacked/parallax-logo.png" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$icons" -o "$stage/Parallax Host.app/Contents/Resources/AppIcon.icns"
+  mkdir -p "$app_home/bin" "$app_home/LICENSES" "$local_bin" "$HOME/Applications"
   install -m 0755 "$stage/unpacked/prlx-hostd" "$app_home/bin/prlx-hostd"
   install -m 0755 "$stage/unpacked/prlx-host-ui" "$app_home/bin/prlx-host-ui"
+  install -m 0644 "$stage/unpacked/usb.py" "$app_home/bin/usb.py"
   install -m 0644 "$stage/unpacked/version.json" "$app_home/version.json"
   install -m 0644 "$stage/unpacked/README.md" "$app_home/README.md"
   install -m 0644 "$stage/unpacked/LICENSE" "$app_home/LICENSE"
   install -m 0644 "$stage/unpacked/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$app_home/LICENSES/Ubuntu-Font-Licence-1.0.txt"
   install -m 0644 "$stage/unpacked/LICENSES/NotoSansThai-OFL-1.1.txt" "$app_home/LICENSES/NotoSansThai-OFL-1.1.txt"
+  if [[ "$arch" == x86_64 ]]; then
+    mkdir -p "$app_home/lib"
+    install -m 0755 "$stage/unpacked/ffmpeg" "$app_home/bin/ffmpeg"
+    for item in libavcodec.61.dylib libavdevice.61.dylib libavfilter.10.dylib libavformat.61.dylib libavutil.59.dylib libswresample.5.dylib libswscale.8.dylib libx264.165.dylib; do
+      install -m 0755 "$stage/unpacked/lib/$item" "$app_home/lib/$item"
+    done
+    for item in FFmpeg-COPYING.GPLv3 x264-COPYING OpenSSL-APACHE-2.0.txt Intel-runtime-SOURCES.txt; do
+      install -m 0644 "$stage/unpacked/LICENSES/$item" "$app_home/LICENSES/$item"
+    done
+  fi
   install -m 0755 "$stage/unpacked/parallax" "$launcher"
+  if [[ -d "$app_bundle" ]]; then mv "$app_bundle" "$stage/previous.app"; fi
+  if ! mv "$stage/Parallax Host.app" "$app_bundle"; then
+    [[ ! -d "$stage/previous.app" ]] || mv "$stage/previous.app" "$app_bundle"
+    fail "Could not install Parallax Host.app."
+  fi
   say "Installed experimental macOS host for this user."
-  printf '\nOpen the host UI:  "%s"\n' "$launcher"
+  printf '\nOpen Parallax Host from Finder:  %s\n' "$app_bundle"
+  printf 'Open the host UI from Terminal: "%s"\n' "$launcher"
+  printf 'USB setup:         "%s" usb (requires adb and Python 3)\n' "$launcher"
   printf 'Daemon help:       "%s" host --help\n' "$launcher"
   printf 'Check installation: "%s" doctor\n' "$launcher"
   printf 'Grant Screen Recording permission to Terminal or the process launching Parallax.\n'
