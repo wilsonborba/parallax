@@ -6,8 +6,7 @@ source /etc/os-release
 [[ "$ID" == debian && "$VERSION_ID" == 13 && "$(dpkg --print-architecture)" == amd64 ]] || {
   echo 'Debian 13 amd64 is required for this test.' >&2; exit 1;
 }
-mkdir -p "$root/.cache/backend-159"
-tmp="$(mktemp -d "$root/.cache/backend-159/debian-install.XXXXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/parallax-debian-test.XXXXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/fixture" "$tmp/home" "$tmp/temp"
 file=parallax-host_0.3.0_amd64.deb
