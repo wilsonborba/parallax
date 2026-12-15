@@ -49,16 +49,70 @@ jobs:
       - name: Install Homebrew build dependencies
         if: matrix.runtime == 'homebrew'
         run: brew install ffmpeg@7 openssl@3 pkg-config
-      - name: Build Intel FFmpeg and x264 on the hosted runner
+      - name: Identify compiler and SDK
+        id: compiler-identity
+        run: |
+          fingerprint="$( { rustc -Vv; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; } | shasum -a 256 | awk '{print $1}')"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Install Intel build utilities
         if: matrix.runtime == 'bundled'
-        env:
-          PARALLAX_INTEL_BUILD_DIR: ${{ runner.temp }}/parallax-intel-runtime
         run: |
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == x86_64 ]]
           for dependency in openssl@3 pkg-config nasm; do
             brew list --versions "$dependency" >/dev/null || brew install "$dependency"
           done
-          bash packaging/build-macos-intel-runtime.sh
+      - name: Restore pinned Intel media runtime cache
+        if: matrix.runtime == 'bundled'
+        id: intel-runtime-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/parallax-intel-runtime/prefix
+            ${{ runner.temp }}/parallax-intel-runtime/sources
+          key: macos-intel-media-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler-identity.outputs.fingerprint }}-${{ hashFiles('packaging/build-macos-intel-runtime.sh') }}
+      - name: Verify cached Intel source archives
+        if: matrix.runtime == 'bundled' && steps.intel-runtime-cache.outputs.cache-hit == 'true'
+        run: |
+          cd "$RUNNER_TEMP/parallax-intel-runtime/sources"
+          printf '%s  %s\n' \
+            d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f ffmpeg-7.1.6.tar.xz \
+            6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224 x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2 | shasum -a 256 -c -
+      - name: Build Intel FFmpeg and x264 on the hosted runner
+        if: matrix.runtime == 'bundled' && steps.intel-runtime-cache.outputs.cache-hit != 'true'
+        env:
+          PARALLAX_INTEL_BUILD_DIR: ${{ runner.temp }}/parallax-intel-runtime
+        run: bash packaging/build-macos-intel-runtime.sh
+      - name: Save pinned Intel media runtime cache
+        if: matrix.runtime == 'bundled' && steps.intel-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/parallax-intel-runtime/prefix
+            ${{ runner.temp }}/parallax-intel-runtime/sources
+          key: macos-intel-media-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler-identity.outputs.fingerprint }}-${{ hashFiles('packaging/build-macos-intel-runtime.sh') }}
+      - name: Identify host build inputs
+        id: host-build-identity
+        run: |
+          if [[ "${{ matrix.runtime }}" == bundled ]]; then
+            avcodec="$RUNNER_TEMP/parallax-intel-runtime/prefix/lib/libavcodec.61.dylib"
+            x264="$RUNNER_TEMP/parallax-intel-runtime/prefix/lib/libx264.165.dylib"
+            ssl="$(brew --prefix openssl@3)/lib/libssl.a"
+            crypto="$(brew --prefix openssl@3)/lib/libcrypto.a"
+          else
+            avcodec="$(brew --prefix ffmpeg@7)/lib/libavcodec.61.dylib"
+            x264="$avcodec"
+            ssl="$(brew --prefix openssl@3)/lib/libssl.3.dylib"
+            crypto="$(brew --prefix openssl@3)/lib/libcrypto.3.dylib"
+          fi
+          # The exact timestamp is part of the key: development and release bytes never alias.
+          fingerprint="$( { printf '%s\n' "$PARALLAX_DEPLOYED_AT"; rustc -Vv; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; shasum -a 256 "$avcodec" "$x264" "$ssl" "$crypto"; } | shasum -a 256 | awk '{print $1}')"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore host release build cache
+        id: host-build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: host/target/release
+          key: macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-${{ hashFiles('host/Cargo.toml', 'host/Cargo.lock', 'host/build.rs', 'host/src/**', 'proto/**') }}
       - name: Build host binaries
         working-directory: host
         run: |
@@ -78,6 +132,12 @@ jobs:
           pkg-config --modversion libavcodec
           cargo build --locked --release --jobs 2 --bin prlx-hostd --bin prlx-host-ui
           cargo test --locked --release --jobs 2 --lib version_http::tests::serves_version_only_on_loopback
+      - name: Save host release build cache
+        if: steps.host-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: host/target/release
+          key: macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-${{ hashFiles('host/Cargo.toml', 'host/Cargo.lock', 'host/build.rs', 'host/src/**', 'proto/**') }}
       - name: Package experimental release and checksum
         run: |
           stage="$RUNNER_TEMP/parallax-macos-release"
