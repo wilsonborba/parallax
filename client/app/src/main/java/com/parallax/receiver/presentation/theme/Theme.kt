@@ -8,12 +8,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Neutral95,
+    primary = BrandLime,
     onPrimary = Neutral20,
-    secondary = Neutral80,
+    secondary = InfoBlueLight,
     onSecondary = Neutral10,
-    tertiary = AccentWarm,
-    onTertiary = Neutral100,
+    tertiary = WarningYellow,
+    onTertiary = Neutral10,
+    primaryContainer = BrandLilac,
+    onPrimaryContainer = Neutral10,
     background = Neutral05,
     onBackground = Neutral95,
     surface = Neutral10,
@@ -24,11 +26,11 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Neutral30,
+    primary = BrandPurple,
     onPrimary = Neutral100,
-    secondary = Neutral40,
+    secondary = InfoBlue,
     onSecondary = Neutral100,
-    tertiary = AccentWarm,
+    tertiary = WarningOrange,
     onTertiary = Neutral100,
     background = Neutral98,
     onBackground = Neutral10,

@@ -54,6 +54,11 @@ target
 .cxx
 local.properties
 
+# Local deploy scripts
+scripts/
+page/scripts/
+
+
 # Local docs, caches, build artifacts, and Kotlin error logs
 /docs/
 /.cache/

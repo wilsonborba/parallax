@@ -27,6 +27,7 @@ class StreamViewModel(
     private val setScale: SetScaleUseCase,
     private val setViewMode: SetViewModeUseCase,
     private val setStreamEndpoint: SetStreamEndpointUseCase,
+    private val windowStreamId: Int = 1,
     private val logger: Logger = LoggerProvider.logger,
 ) : ViewModel() {
     val uiState: StateFlow<UiState> = streamSessionService.uiState
@@ -85,12 +86,12 @@ class StreamViewModel(
         _uiEvents.tryEmit(StreamUiEvent.ShowMessage(buildQrSuccessMessage(endpoint)))
     }
 
-    fun onSurfaceAvailable(surface: Surface) {
-        streamSessionService.setRenderSurface(surface)
+    fun onSurfaceAvailable(streamId: Int, surface: Surface) {
+        streamSessionService.setRenderSurface(streamId, surface)
     }
 
-    fun onSurfaceDestroyed() {
-        streamSessionService.clearRenderSurface()
+    fun onSurfaceDestroyed(streamId: Int, surface: Surface) {
+        streamSessionService.clearRenderSurface(streamId, surface)
     }
 
     fun onAddMonitorClicked() {
@@ -140,6 +141,7 @@ class StreamViewModel(
                     _uiEvents.tryEmit(StreamUiEvent.ShowMessage(state.topologyStatus))
                     lastTopologyStatus = state.topologyStatus
                 }
+
             }
         }
     }

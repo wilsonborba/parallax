@@ -1,9 +1,28 @@
-## [unreleased]
+# Changelog
+
+## v0.2.0 - 2026-12-15
+
+### Bug Fixes
+
+- Build the preview against Homebrew FFmpeg 7
+- Preserve menu input above package downloads
+- Validate host binaries on the current macOS runner
+- Ship the Linux daemon and its desktop runtime dependencies
+
+### Features
+
+- Support wired Quest sessions and independent monitor windows
+- Route product tabs and distribute Linux and Quest downloads
+
+### Previously integrated changes
 
 ### 🚀 Features
 
 - *(landing_page)* Created a flutter project web for landing page
 - *(landing_page)* Adjusted logos icon
+- *(streaming)* Refine host and receiver streaming session and packaging
+- *(page)* Align landing page with Asodya design, add theme switch, i18n, and prod deploy
+- *(page)* Refine spatial design, use official Asodya icon, and integrate Meta Quest 3S assets
 
 ### 🐛 Bug Fixes
 
@@ -16,6 +35,9 @@
 - *(deploy)* Implemented install process for curl
 - *(deploy)* Implemented install process for curl to query on main
 - *(deploy)* Implemented install process for curl to query on main
+- *(deploy)* Implemented open two screen
+- *(web)* Remove custom loading shell from index.html
+- Update CHANGELOG.md
 ## [0.0.1] - 2026-02-07
 
 ### 🚀 Features

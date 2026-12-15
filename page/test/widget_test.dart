@@ -1,30 +1,60 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
-
-import 'package:page/main.dart';
+import "package:flutter/material.dart";
+import "package:flutter_test/flutter_test.dart";
+import "package:flutter/services.dart";
+import "package:page/app/app.dart";
+import "package:page/core/state/app_scope.dart";
+import "package:page/presentation/pages/landing_page.dart";
+import "package:shared_preferences/shared_preferences.dart";
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets("ParallaxApp renders smoke test", (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final controller = AppController(prefs);
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    await tester.pumpWidget(ParallaxApp(controller: controller));
+    await tester.pump(const Duration(milliseconds: 200));
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    expect(find.text("PARALLAX"), findsWidgets);
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets("versioned routes follow navigation and browser history", (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(await SharedPreferences.getInstance());
+    await tester.pumpWidget(ParallaxApp(controller: controller));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    Future<void> showRoute(String path) async {
+      final message = const JSONMethodCodec().encodeMethodCall(
+        MethodCall('pushRouteInformation', {'location': path}),
+      );
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/navigation', message, (_) {},
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+
+    expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.home);
+    for (final tab in LandingTab.values) {
+      await showRoute('/v1/${tab.name}');
+      expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, tab);
+    }
+
+    // Browser back/forward sends route information as well as direct links.
+    await showRoute('/v1/quest');
+    expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.quest);
+    await showRoute('/v1/downloads');
+    expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.download);
+    for (final file in ['parallax-quest.apk', 'parallax-host_0.2.0_amd64.deb']) {
+      final link = find.byWidgetPredicate((widget) =>
+        widget is Semantics && widget.properties.link == true &&
+        widget.properties.linkUrl?.path.endsWith('/$file') == true,
+      );
+      expect(link, findsOneWidget);
+      final button = tester.widget<FilledButton>(find.descendant(of: link, matching: find.byType(FilledButton)));
+      expect(button.onPressed, isNotNull);
+    }
   });
 }

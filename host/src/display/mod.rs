@@ -36,6 +36,15 @@ pub struct VirtualBackendStatus {
     pub vkms_loaded: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct CaptureRegion {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
 pub fn list_displays() -> Result<Vec<DisplayInfo>, String> {
     match Command::new("xrandr").arg("--query").output() {
         Ok(output) => {
@@ -190,6 +199,55 @@ pub fn list_virtual_displays() -> Result<Vec<VirtualDisplay>, String> {
     Ok(displays)
 }
 
+pub fn resolve_capture_region(selector: &str) -> Result<Option<CaptureRegion>, String> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return Ok(None);
+    }
+
+    let physical = list_displays()?;
+    if let Some(display) = physical
+        .iter()
+        .find(|display| display.id == trimmed || display.name == trimmed)
+    {
+        let width = display
+            .width
+            .ok_or_else(|| format!("Display {trimmed} is missing width metadata"))?;
+        let height = display
+            .height
+            .ok_or_else(|| format!("Display {trimmed} is missing height metadata"))?;
+        let x = display
+            .pos_x
+            .ok_or_else(|| format!("Display {trimmed} is missing x metadata"))?;
+        let y = display
+            .pos_y
+            .ok_or_else(|| format!("Display {trimmed} is missing y metadata"))?;
+        return Ok(Some(CaptureRegion {
+            id: display.id.clone(),
+            width,
+            height,
+            x,
+            y,
+        }));
+    }
+
+    let virtuals = list_virtual_displays()?;
+    if let Some(display) = virtuals
+        .iter()
+        .find(|display| display.id == trimmed && display.enabled)
+    {
+        return Ok(Some(CaptureRegion {
+            id: display.id.clone(),
+            width: display.width,
+            height: display.height,
+            x: display.x,
+            y: display.y,
+        }));
+    }
+
+    Err("display_id not found".to_string())
+}
+
 pub fn enable_virtual_display(display: VirtualDisplay) -> Result<(), String> {
     apply_setmonitor(&display)?;
     upsert_virtual_display(&display)?;
@@ -283,7 +341,9 @@ pub fn format_virtual_backend_status(status: &VirtualBackendStatus) -> String {
 
     out.push('\n');
     if status.session_type.eq_ignore_ascii_case("wayland") {
-        out.push_str("note=Wayland session detected; xrandr virtual monitors may be unavailable.\n");
+        out.push_str(
+            "note=Wayland session detected; xrandr virtual monitors may be unavailable.\n",
+        );
     } else if !status.xrandr_available {
         out.push_str("note=xrandr not found; install x11-xserver-utils.\n");
     } else if !status.xrandr_setmonitor_supported {
@@ -308,11 +368,43 @@ fn apply_setmonitor(display: &VirtualDisplay) -> Result<(), String> {
         );
     }
 
-    // If a monitor with the same id already exists, delete it first so updates are idempotent.
-    let _ = Command::new("xrandr")
-        .arg("--delmonitor")
-        .arg(&display.id)
-        .status();
+    // RandR monitor objects do not expand the root drawable. Grow it first,
+    // preserving every existing output and any other virtual monitor.
+    let query = Command::new("xrandr")
+        .arg("--current")
+        .output()
+        .map_err(|e| format!("Cannot query X11 framebuffer: {e}"))?;
+    let sizes = String::from_utf8_lossy(&query.stdout);
+    let current = sizes
+        .lines()
+        .next()
+        .and_then(|line| line.split("current ").nth(1))
+        .and_then(|tail| tail.split(',').next())
+        .and_then(|size| size.split_once(" x "))
+        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+        .ok_or("Cannot determine the current X11 framebuffer size")?;
+    let right = u32::try_from(display.x)
+        .ok()
+        .and_then(|x| x.checked_add(display.width))
+        .ok_or("Invalid monitor horizontal position")?;
+    let bottom = u32::try_from(display.y)
+        .ok()
+        .and_then(|y| y.checked_add(display.height))
+        .ok_or("Invalid monitor vertical position")?;
+    let grow = right > current.0 || bottom > current.1;
+    if grow {
+        let size = format!("{}x{}", right.max(current.0), bottom.max(current.1));
+        let result = Command::new("xrandr")
+            .args(["--fb", &size])
+            .output()
+            .map_err(|e| format!("Cannot resize X11 framebuffer: {e}"))?;
+        if !result.status.success() {
+            return Err(format!(
+                "Cannot extend this X11 desktop to {size}: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+    }
 
     let geometry = format!(
         "{w}/{w}x{h}/{h}+{x}+{y}",
@@ -331,17 +423,19 @@ fn apply_setmonitor(display: &VirtualDisplay) -> Result<(), String> {
         .map_err(|err| format!("Failed to run xrandr --setmonitor: {err}"))?;
 
     if !output.status.success() {
+        if grow {
+            let original = format!("{}x{}", current.0, current.1);
+            let _ = Command::new("xrandr").args(["--fb", &original]).status();
+        }
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(
-            if stderr.is_empty() {
-                "xrandr --setmonitor failed. Check DISPLAY/X11 session and monitor naming conflicts."
-                    .to_string()
-            } else {
-                format!(
-                    "xrandr --setmonitor failed: {stderr}. Check DISPLAY/X11 session and monitor naming conflicts."
-                )
-            },
-        );
+        return Err(if stderr.is_empty() {
+            "xrandr --setmonitor failed. Check DISPLAY/X11 session and monitor naming conflicts."
+                .to_string()
+        } else {
+            format!(
+                "xrandr --setmonitor failed: {stderr}. Check DISPLAY/X11 session and monitor naming conflicts."
+            )
+        });
     }
 
     Ok(())
@@ -378,8 +472,11 @@ fn write_virtual_displays(displays: &[VirtualDisplay]) -> Result<(), String> {
 }
 
 fn virtual_config_path() -> Result<PathBuf, String> {
-    let home = env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
-    Ok(PathBuf::from(home).join(".config/parallax/virtual_displays.conf"))
+    let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or("Cannot locate the user configuration directory")?;
+    Ok(config.join("parallax/virtual_displays.conf"))
 }
 
 fn parse_geometry(token: &str) -> Option<(u32, u32, i32, i32)> {

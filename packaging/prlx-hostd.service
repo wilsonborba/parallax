@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=%h/.cargo/bin/prlx-hostd --display :0 --bind 0.0.0.0:5000 --target 127.0.0.1:5000 --control-bind 0.0.0.0:0 --pairing-token auto
+PassEnvironment=DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE
+ExecStart=/usr/lib/parallax/prlx-hostd
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=10s

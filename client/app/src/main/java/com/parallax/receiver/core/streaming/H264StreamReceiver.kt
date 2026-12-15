@@ -8,6 +8,10 @@ import com.parallax.receiver.core.config.DEFAULT_REMOTE_WIDTH
 import com.parallax.receiver.core.logging.Logger
 import com.parallax.receiver.core.logging.LoggerProvider
 import com.parallax.receiver.domain.model.VideoDimensions
+import java.io.Closeable
+import java.io.DataInputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.nio.ByteBuffer
@@ -27,8 +31,7 @@ class H264StreamReceiver(
     private val defaultHeight: Int = DEFAULT_REMOTE_HEIGHT,
 ) {
     private var receiveJob: Job? = null
-    private var socket: DatagramSocket? = null
-    private var codec: MediaCodec? = null
+    private var activeInput: Closeable? = null
     private var onVideoDimensionsDetected: ((VideoDimensions) -> Unit)? = null
     private var lastDetectedDimensions: VideoDimensions? = null
 
@@ -36,13 +39,21 @@ class H264StreamReceiver(
         onVideoDimensionsDetected = callback
     }
 
+    @Synchronized
     fun start(
         port: Int,
         surface: Surface,
+        streamId: Long = 1L,
         width: Int = defaultWidth,
         height: Int = defaultHeight,
+        cable: Boolean = false,
+        onFailure: (String) -> Unit = {},
     ) {
-        logger.info(TAG, "startStream invoked", mapOf("port" to port, "width" to width, "height" to height))
+        logger.info(
+            TAG,
+            "startStream invoked",
+            mapOf("port" to port, "streamId" to streamId, "width" to width, "height" to height),
+        )
         stop()
         receiveJob = coroutineScope.launch {
             val buffer = ByteArray(MAX_PACKET_SIZE)
@@ -58,30 +69,44 @@ class H264StreamReceiver(
             var configSent = false
             var pendingFrame: FramePayload? = null
             val frameAssembler = FrameAssembler(logger)
+            var ownedInput: Closeable? = null
             try {
-                socket = try {
-                    DatagramSocket(port).apply {
-                        reuseAddress = true
-                    }.also {
-                        logger.info(TAG, "Socket bound", mapOf("port" to port))
+                val udp = if (cable) null else DatagramSocket(null)
+                val tcp = if (cable) Socket() else null
+                val input = tcp ?: requireNotNull(udp)
+                ownedInput = input
+                synchronized(this@H264StreamReceiver) {
+                    if (!isActive) {
+                        input.close()
+                        return@launch
                     }
-                } catch (e: Exception) {
-                    logger.error(
-                        TAG,
-                        "Failed to bind socket",
-                        mapOf("error" to e.message, "exception" to e),
-                    )
-                    throw e
+                    activeInput = input
+                }
+                val wire = if (tcp != null) {
+                    tcp.connect(InetSocketAddress("127.0.0.1", port), 5000)
+                    DataInputStream(tcp.getInputStream().buffered())
+                } else {
+                    requireNotNull(udp).bind(InetSocketAddress(port))
+                    null
                 }
                 while (isActive) {
                     if (pendingFrame == null) {
-                        socket?.receive(packet)
+                        val length = if (wire != null) {
+                            val size = wire.readUnsignedShort()
+                            require(size in HEADER_LENGTH..buffer.size) { "Invalid USB video packet length" }
+                            wire.readFully(buffer, 0, size)
+                            size
+                        } else {
+                            packet.length = buffer.size
+                            requireNotNull(udp).receive(packet)
+                            packet.length
+                        }
                         if (!loggedFirstPacket) {
-                            logger.info(TAG, "First packet received", mapOf("bytes" to packet.length))
+                            logger.info(TAG, "First packet received", mapOf("bytes" to length))
                             loggedFirstPacket = true
                         }
                         packetCount += 1
-                        val framePayload = frameAssembler.onPacket(packet.data, packet.length) ?: continue
+                        val framePayload = frameAssembler.onPacket(buffer, length, streamId) ?: continue
                         if ((framePayload.flags and FLAG_DISCONTINUITY) != 0) {
                             pendingConfig = null
                             configSent = false
@@ -108,7 +133,6 @@ class H264StreamReceiver(
                         val format = MediaFormat.createVideoFormat(MIME_TYPE, resolvedWidth, resolvedHeight)
                         decoder.configure(format, surface, null, 0)
                         decoder.start()
-                        codec = decoder
                         logger.info(
                             TAG,
                             "Decoder initialized",
@@ -175,6 +199,7 @@ class H264StreamReceiver(
                 }
             } catch (e: Exception) {
                 if (isActive) {
+                    onFailure(e.message ?: "Video connection lost")
                     logger.error(
                         TAG,
                         "Streaming receiver failed",
@@ -182,23 +207,22 @@ class H264StreamReceiver(
                     )
                 }
             } finally {
-                mediaCodec?.stop()
+                runCatching { mediaCodec?.stop() }
                 mediaCodec?.release()
-                socket?.close()
-                socket = null
-                codec = null
+                ownedInput?.close()
+                synchronized(this@H264StreamReceiver) {
+                    if (activeInput === ownedInput) activeInput = null
+                }
             }
         }
     }
 
+    @Synchronized
     fun stop() {
         receiveJob?.cancel()
         receiveJob = null
-        socket?.close()
-        socket = null
-        codec?.stop()
-        codec?.release()
-        codec = null
+        activeInput?.close()
+        activeInput = null
         lastDetectedDimensions = null
     }
 
@@ -215,7 +239,6 @@ class H264StreamReceiver(
         private const val HEADER_LENGTH = 24
         private const val VERSION = 1
         private const val MAX_IN_FLIGHT_FRAMES = 60
-        private const val STREAM_ID = 1L
         private const val PAYLOAD_TYPE_VIDEO = 0x01
         private const val FLAG_KEYFRAME = 1 shl 0
         private const val FLAG_CONFIG = 1 shl 1
@@ -247,7 +270,7 @@ class H264StreamReceiver(
             }
         }
 
-        fun onPacket(bytes: ByteArray, length: Int): FramePayload? {
+        fun onPacket(bytes: ByteArray, length: Int, expectedStreamId: Long): FramePayload? {
             if (length < HEADER_LENGTH) {
                 logger.warn(TAG, "Dropping packet: too small", mapOf("length" to length))
                 return null
@@ -261,11 +284,11 @@ class H264StreamReceiver(
                 )
                 return null
             }
-            if (header.streamId != STREAM_ID) {
+            if (header.streamId != expectedStreamId) {
                 logger.warn(
                     TAG,
                     "Dropping packet: unexpected stream id",
-                    mapOf("streamId" to header.streamId),
+                    mapOf("streamId" to header.streamId, "expectedStreamId" to expectedStreamId),
                 )
                 return null
             }

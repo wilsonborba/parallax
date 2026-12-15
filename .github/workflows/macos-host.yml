@@ -1,0 +1,51 @@
+name: macOS host build
+
+on:
+  push:
+    branches: [feature/quest-cable-downloads, fix/150-release-validation]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg and pkg-config
+        run: brew install ffmpeg@7 pkg-config
+      - name: Build host binaries
+        working-directory: host
+        run: |
+          export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          ffmpeg -version | head -1
+          pkg-config --modversion libavcodec
+          cargo build --locked --release --jobs 2 --bin prlx-hostd --bin prlx-host-ui
+      - name: Check daemon help
+        run: |
+          host/target/release/prlx-hostd --help | grep -F 'Usage: prlx-hostd'
+      - name: Package experimental preview
+        run: |
+          stage="$RUNNER_TEMP/parallax-macos-preview"
+          mkdir -p "$stage"
+          cp host/target/release/prlx-hostd host/target/release/prlx-host-ui "$stage/"
+          cp README.md "$stage/README.md"
+          cat > "$stage/PREVIEW.txt" <<'EOF'
+          Experimental macOS preview; physical capture has not been validated.
+          Requires Homebrew FFmpeg 7 and its dependencies: brew install ffmpeg@7
+          Add the FFmpeg 7 bin directory to PATH before running the host:
+            export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+          These binaries are not Developer ID signed or notarized. They are linked
+          to Homebrew libraries and are not a self-contained distribution.
+          EOF
+          otool -L "$stage/prlx-hostd" "$stage/prlx-host-ui" | tee "$stage/dependencies.txt"
+          tar -czf "host/target/parallax-macos-experimental-$(uname -m).tar.gz" -C "$stage" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parallax-macos-experimental
+          path: host/target/parallax-macos-experimental-*.tar.gz
+          if-no-files-found: error

@@ -37,47 +37,61 @@ channel.
 
 ## Debian install options (3 alternatives)
 
-### 1) One command (`curl | bash`) for Debian/Ubuntu
+### Download or install
 
-From any directory:
+Open [Downloads](https://parallax.asodya.com/v1/download) for the signed Android/Quest APK and Debian 13 x86-64 host package.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/asodya/parallax/main/install.sh | bash
-```
-
-When you publish the website on Cloudflare Pages with Flutter's default build output, the installer is available at:
+On Debian or Ubuntu, run this command as your desktop user:
 
 ```bash
-curl -fsSL https://parallax.asodya.com/assets/install.sh | bash
+curl -fsSL https://parallax.asodya.com/install.sh | bash
 ```
 
-Modes:
+On Debian 13 amd64 the installer verifies the package checksum and installs it with apt.
+Other supported Debian-based systems build the tagged source with one Cargo job.
+The installer enables the daemon in the current user session. Open **Parallax Host** to see the pairing PIN.
+For a manual Debian package installation, run `systemctl --user enable --now prlx-hostd.service` after apt finishes.
+
+Pass `--mode source` to build the package locally, or `--mode cargo` for a user-local installation.
+
+### Wired Quest connection
+
+1. On Linux, install `adb` (Android SDK Platform Tools) and open Parallax Host.
+2. Enable developer mode and USB debugging on the headset. Connect a USB data cable and authorize the host.
+3. Run `parallax usb` on the host. Keep the command open during the session.
+4. In the receiver's connection settings, select **Use USB cable**, enter the host PIN, and start the stream.
+5. To return to Wi-Fi, stop the stream, exit the cable command with Ctrl+C, and scan the host QR code.
+
+Control uses a reverse TCP tunnel. Each monitor has its own loopback video relay.
+For a second window, select **Add monitor** in the receiver. The Linux X11 driver must support RandR monitors
+and a framebuffer wide enough for the additional desktop. Use **Open monitor window** to reopen a running monitor.
+
+### Experimental macOS host from source
+
+On a Mac with Xcode Command Line Tools and Rust, install Homebrew FFmpeg 7 and pkg-config.
+The locked Rust bindings do not support FFmpeg 9. Grant Screen Recording permission to the
+process launching the host. List screen inputs and use the screen name or its video index:
 
 ```bash
-# default: source install (user-local launcher + desktop icon)
-curl -fsSL https://raw.githubusercontent.com/asodya/parallax/main/install.sh | bash
-
-# build and install a .deb package
-curl -fsSL https://raw.githubusercontent.com/asodya/parallax/main/install.sh | bash -s -- --mode deb
-
-# cargo-based install flow
-curl -fsSL https://raw.githubusercontent.com/asodya/parallax/main/install.sh | bash -s -- --mode cargo
+brew install ffmpeg@7 pkg-config
+export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+ffmpeg -f avfoundation -list_devices true -i ""
+cargo run --locked --release --manifest-path host/Cargo.toml --bin prlx-hostd -- --display "Capture screen 0"
 ```
 
-### 2) Cargo-focused flow (from repo)
+The macOS backend captures one existing display at 1280×720. Virtual monitor creation requires Linux/X11.
+An experimental CI preview archive contains the host daemon and UI. It requires Homebrew FFmpeg 7
+and its dependencies on the matching Mac architecture; install it and set `PATH` as shown above.
+After downloading the archive, unpack it and run the UI:
 
 ```bash
-cargo install --path host
-./packaging/install-debian.sh
+mkdir parallax-macos-preview
+tar -xzf parallax-macos-experimental-$(uname -m).tar.gz -C parallax-macos-preview
+./parallax-macos-preview/prlx-host-ui
 ```
 
-### 3) Clone repo and install
-
-```bash
-git clone https://github.com/asodya/parallax.git
-cd parallax
-./packaging/install-debian.sh
-```
+The preview is not Developer ID signed or notarized, and physical capture validation is pending.
 
 ## Build a `.deb` package (Debian)
 
@@ -90,13 +104,13 @@ From the repo root:
 This creates a package in `dist/`, for example:
 
 ```bash
-dist/parallax-host_0.1.0_amd64.deb
+dist/parallax-host_0.2.0_amd64.deb
 ```
 
 Install it with:
 
 ```bash
-sudo apt install ./dist/parallax-host_0.1.0_amd64.deb
+sudo apt install ./dist/parallax-host_0.2.0_amd64.deb
 ```
 
 If dependencies are already installed, you can skip `apt` in the build step:
@@ -175,14 +189,9 @@ code from the host UI to connect.
 
 ## Systemd user unit
 
-A sample systemd user unit is available at `packaging/prlx-hostd.service`. Customize the
-arguments as needed for your display and addresses.
-
-Enable the user unit:
+The Debian package installs a systemd user unit. Run it in the desktop session:
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp packaging/prlx-hostd.service ~/.config/systemd/user/prlx-hostd.service
 systemctl --user daemon-reload
 systemctl --user enable --now prlx-hostd.service
 ```

@@ -94,7 +94,7 @@ read_arch() {
 
 build_binaries() {
   say "Compilando binários release..."
-  cargo build \
+  cargo build --locked -j "${CARGO_BUILD_JOBS:-1}" \
     --manifest-path "$REPO_ROOT/host/Cargo.toml" \
     --release \
     --bin prlx-hostd \
@@ -105,25 +105,19 @@ write_control() {
   local control_path="$1"
   local version="$2"
   local arch="$3"
-  local maintainer_name maintainer_email
-
-  maintainer_name="$(git -C "$REPO_ROOT" config user.name || true)"
-  maintainer_email="$(git -C "$REPO_ROOT" config user.email || true)"
-  if [[ -z "$maintainer_name" ]]; then
-    maintainer_name="Parallax Maintainers"
-  fi
-  if [[ -z "$maintainer_email" ]]; then
-    maintainer_email="maintainers@localhost"
-  fi
-
+  local shlibs
+  shlibs="$(cd "$(dirname "$control_path")/../.." && dpkg-shlibdeps -O \
+    "$REPO_ROOT/host/target/release/prlx-hostd" "$REPO_ROOT/host/target/release/prlx-host-ui")"
+  [[ "$shlibs" == shlibs:Depends=* ]] || fail "Cannot identify binary dependencies"
   cat > "$control_path" <<CONTROL
 Package: parallax-host
 Version: $version
 Section: net
 Priority: optional
 Architecture: $arch
-Maintainer: $maintainer_name <$maintainer_email>
-Depends: libc6, libx11-6, libxext6, libxfixes3, libxrender1, libavcodec61 | libavcodec60 | libavcodec59, libavformat61 | libavformat60 | libavformat59, libavutil59 | libavutil58 | libavutil57, libswscale8 | libswscale7 | libswscale6
+Maintainer: Parallax Maintainers <maintainers@users.noreply.github.com>
+Depends: ${shlibs#shlibs:Depends=}, x11-xserver-utils, libgl1, libegl1, libgl1-mesa-dri, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libx11-xcb1, python3
+Suggests: adb
 Description: Parallax Linux host daemon and UI
  Experimental Linux host package for Parallax streaming.
  Provides:
@@ -172,13 +166,16 @@ stage_package_tree() {
   mkdir -p "$pkg_root/DEBIAN"
   mkdir -p "$pkg_root/usr/bin"
   mkdir -p "$pkg_root/usr/lib/parallax"
+  mkdir -p "$pkg_root/usr/lib/systemd/user"
   mkdir -p "$pkg_root/usr/share/applications"
   mkdir -p "$pkg_root/usr/share/icons/hicolor/scalable/apps"
   mkdir -p "$pkg_root/usr/share/doc/parallax-host"
 
+  install -m 0644 "$REPO_ROOT/packaging/usb.py" "$pkg_root/usr/lib/parallax/usb.py"
   install -m 0755 "$REPO_ROOT/packaging/templates/parallax-wrapper-system.sh" "$pkg_root/usr/bin/parallax"
   install -m 0755 "$REPO_ROOT/host/target/release/prlx-hostd" "$pkg_root/usr/lib/parallax/prlx-hostd"
   install -m 0755 "$REPO_ROOT/host/target/release/prlx-host-ui" "$pkg_root/usr/lib/parallax/prlx-host-ui"
+  install -m 0644 "$REPO_ROOT/packaging/prlx-hostd.service" "$pkg_root/usr/lib/systemd/user/prlx-hostd.service"
   install -m 0644 "$REPO_ROOT/packaging/templates/parallax.desktop" "$pkg_root/usr/share/applications/parallax.desktop"
   install -m 0644 "$REPO_ROOT/packaging/assets/parallax.svg" "$pkg_root/usr/share/icons/hicolor/scalable/apps/parallax.svg"
   install -m 0644 "$REPO_ROOT/README.md" "$pkg_root/usr/share/doc/parallax-host/README.md"
@@ -196,9 +193,11 @@ build_deb() {
   mkdir -p "$DIST_DIR"
 
   tmpdir="$(mktemp -d)"
-  trap 'rm -rf "${tmpdir:-}"' EXIT
+  trap "rm -rf -- '$tmpdir'" EXIT
   pkg_root="$tmpdir/parallax-host"
 
+  mkdir -p "$tmpdir/debian"
+  touch "$tmpdir/debian/control"
   stage_package_tree "$pkg_root"
   write_control "$pkg_root/DEBIAN/control" "$version" "$arch"
   write_maintainer_scripts "$pkg_root/DEBIAN/postinst" "$pkg_root/DEBIAN/postrm"
