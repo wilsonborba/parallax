@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.1 - 2026-12-15
+
+### Bug Fixes
+
+- Align responsive navigation and show desktop tabs directly
+
 ## v0.2.0 - 2026-12-15
 
 ### Bug Fixes
