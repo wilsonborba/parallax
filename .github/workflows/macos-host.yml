@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -23,4 +23,5 @@ jobs:
           export PKG_CONFIG_PATH="$(brew --prefix ffmpeg)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
           cargo build --locked --release --jobs 1 --bin prlx-hostd --bin prlx-host-ui
       - name: Check daemon help
-        run: host/target/release/prlx-hostd --help | grep -F 'Usage: prlx-hostd'
+        run: |
+          host/target/release/prlx-hostd --help | grep -F 'Usage: prlx-hostd'
