@@ -220,7 +220,13 @@
     nav();
     main.innerHTML = current === 'home' ? home() : productRoutes.includes(current) ? product() :
       guideRoutes.includes(current) ? guides() : downloads();
-    document.title = `${strings[labels[current]] || 'Parallax'} — Parallax`;
+    document.title = current === 'home' ? strings.siteMetaTitle : `${strings[labels[current]] || 'Parallax'} — Parallax`;
+    for (const selector of ['meta[name="description"]', 'meta[property="og:description"]', 'meta[name="twitter:description"]']) {
+      document.querySelector(selector).content = strings.siteMetaDesc;
+    }
+    for (const selector of ['meta[property="og:title"]', 'meta[name="twitter:title"]']) {
+      document.querySelector(selector).content = strings.siteMetaTitle;
+    }
     footer.innerHTML = `<div class="grid"><div class="footer-inner">
       <div><div class="footer-brand">PARALLAX</div><p class="footer-note">${t('siteBuiltBy')}</p></div>
       <nav class="footer-links" aria-label="${t('siteAllPages')}">

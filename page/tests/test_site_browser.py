@@ -119,6 +119,16 @@ class SiteBrowserTest(unittest.TestCase):
             for lang in ('en', 'pt', 'th'):
                 self.js(f"document.querySelector('#language').value='{lang}'; document.querySelector('#language').dispatchEvent(new Event('change'))")
                 self.wait_for(f"document.documentElement.lang === '{lang}'")
+                hero = self.js("document.querySelector('.hero-copy h1').innerText").lower()
+                intro = self.js("document.querySelector('.hero-copy p').innerText").lower()
+                for product in ('linux', 'mac', 'meta quest'):
+                    self.assertIn(product, hero, (width, lang, hero))
+                    self.assertIn(product, intro, (width, lang, intro))
+                for selector in ('meta[name=description]', 'meta[property=\"og:title\"]',
+                                 'meta[property=\"og:description\"]', 'meta[name=\"twitter:title\"]'):
+                    value = self.js(f"document.querySelector('{selector}').content").lower()
+                    for product in ('linux', 'mac', 'meta quest'):
+                        self.assertIn(product, value, (lang, selector, value))
                 font_ready = self.command('Runtime.evaluate', {
                     'expression': "document.fonts.ready.then(() => [...document.fonts].map(f => ({family:f.family,status:f.status})))",
                     'awaitPromise': True, 'returnByValue': True,
@@ -156,6 +166,7 @@ class SiteBrowserTest(unittest.TestCase):
                 self.js("document.querySelector('#menu-button').click()")
                 self.assertEqual('true', self.js("document.querySelector('#menu-button').getAttribute('aria-expanded')"))
                 self.assertTrue(self.js("document.querySelector('.brand').getBoundingClientRect().right <= document.querySelector('.header-controls').getBoundingClientRect().left"))
+                self.assertTrue(self.js("document.querySelector('.brand span').getBoundingClientRect().height < 26"))
         self.js("document.querySelector('#theme').click()")
         selected_theme = self.js('document.documentElement.dataset.theme')
         self.visit('/v1/home')

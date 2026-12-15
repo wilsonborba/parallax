@@ -112,6 +112,10 @@ select:focus-visible {
   letter-spacing: .12em
 }
 
+.brand span {
+  white-space: nowrap;
+}
+
 .brand-mark {
   width: 28px;
   height: 28px;
