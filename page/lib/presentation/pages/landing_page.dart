@@ -2,7 +2,6 @@
 import "package:flutter/material.dart";
 import "package:flutter/services.dart";
 import "package:url_launcher/url_launcher.dart";
-import "package:url_launcher/link.dart";
 
 import "../../domain/entities/landing_data.dart";
 import "../../l10n/app_localizations.dart";
@@ -1513,8 +1512,15 @@ class _Downloads extends StatelessWidget {
           ('Debian 13 · Linux x86-64 (.deb)', 'parallax-host_0.2.0_amd64.deb'),
         ])
           Padding(padding: const EdgeInsets.only(bottom: 16), child:
-            Link(uri: Uri.parse('$release/$file'), builder: (context, follow) =>
-              FilledButton.icon(onPressed: follow, icon: const Icon(Icons.download), label: Text(label)))),
+            Semantics(
+              link: true,
+              linkUrl: Uri.parse('$release/$file'),
+              child: FilledButton.icon(
+                onPressed: () => launchUrl(Uri.parse('$release/$file'), webOnlyWindowName: '_self'),
+                icon: const Icon(Icons.download),
+                label: Text(label),
+              ),
+            )),
         const SizedBox(height: 8),
         _InstallPill(copiedToast: strings.commandCopied, command: 'curl -fsSL https://parallax.asodya.com/install.sh | bash'),
       ],
