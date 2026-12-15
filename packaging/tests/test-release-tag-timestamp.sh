@@ -23,6 +23,8 @@ git clone -q --no-tags --branch main "$tmp/remote.git" "$tmp/checkout"
 
 cd "$tmp/checkout"
 # Model actions/checkout's local lightweight ref; it must not be overwritten.
+# Some Git versions retain local-clone tags even with --no-tags.
+git update-ref -d refs/tags/v1.2.3
 git tag v1.2.3 HEAD
 [[ "$(git cat-file -t refs/tags/v1.2.3)" == commit ]]
 [[ -z "$(git for-each-ref --format='%(taggerdate:unix)' refs/tags/v1.2.3)" ]]
