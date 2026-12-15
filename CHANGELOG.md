@@ -1,4 +1,18 @@
-## [unreleased]
+# Changelog
+
+## v0.2.0 - 2026-12-15
+
+### Bug Fixes
+
+- Validate host binaries on the current macOS runner
+- Ship the Linux daemon and its desktop runtime dependencies
+
+### Features
+
+- Support wired Quest sessions and independent monitor windows
+- Route product tabs and distribute Linux and Quest downloads
+
+### Previously integrated changes
 
 ### 🚀 Features
 
