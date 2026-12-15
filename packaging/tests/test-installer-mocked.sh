@@ -107,6 +107,43 @@ mkdir -p "$tmp/home/Library/Android/sdk/platform-tools"
 cp "$tmp/bin/adb" "$tmp/home/Library/Android/sdk/platform-tools/adb"
 ln -s "$tmp/usb-bin/python3" "$tmp/noadb/python3"
 HOME="$tmp/home" PATH="$tmp/noadb" "$tmp/home/.local/bin/parallax" usb | grep -F "USB_HELPER=$app/bin/usb.py"
+# Fail or interrupt after moving the old Finder app: restore all three targets
+# and retain unrelated preferences in the user's Parallax home.
+printf '\n# original installed daemon\n' >> "$app/bin/prlx-hostd"
+printf '\n# original installed launcher\n' >> "$tmp/home/.local/bin/parallax"
+printf '\n<!-- original app -->\n' >> "$app_bundle/Contents/Info.plist"
+printf 'keep preferences\n' > "$app/custom-preferences.json"
+cp "$app/bin/prlx-hostd" "$tmp/old-host"
+cp "$tmp/home/.local/bin/parallax" "$tmp/old-launcher"
+cp "$app_bundle/Contents/Info.plist" "$tmp/old-app-plist"
+cat > "$tmp/bin/mv" <<'MOCK'
+#!/bin/sh
+case "$1" in
+  */new.app)
+    case "${TEST_FAIL_SWAP:-}" in
+      fail) exit 1 ;;
+      signal) kill -TERM "$PPID"; exit 1 ;;
+    esac ;;
+esac
+exec /bin/mv "$@"
+MOCK
+chmod +x "$tmp/bin/mv"
+for failure in fail signal; do
+  if TEST_FAIL_SWAP="$failure" run_installer >"$tmp/rollback-$failure.log" 2>&1; then
+    echo "Installer did not fail during $failure test" >&2; exit 1
+  fi
+  cmp "$app/bin/prlx-hostd" "$tmp/old-host" || { cat "$tmp/rollback-$failure.log" >&2; exit 1; }
+  cmp "$tmp/home/.local/bin/parallax" "$tmp/old-launcher"
+  cmp "$app_bundle/Contents/Info.plist" "$tmp/old-app-plist"
+  grep -Fx 'keep preferences' "$app/custom-preferences.json"
+  for parent in "$tmp/home/Library/Application Support" "$tmp/home/Applications" "$tmp/home/.local/bin"; do
+    if find "$parent" -maxdepth 1 -name '.parallax-install.*' | grep -q .; then
+      echo "Installer left transaction files in $parent" >&2; exit 1
+    fi
+  done
+done
+rm "$tmp/bin/mv"
+cp "$tmp/release/prlx-hostd" "$app/bin/prlx-hostd"
 # Never overwrite a similarly named application belonging to someone else.
 mkdir -p "$tmp/other-home/Applications/Parallax Host.app/Contents"
 printf 'unrelated app\n' > "$tmp/other-home/Applications/Parallax Host.app/Contents/Info.plist"
