@@ -36,7 +36,7 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
     --enable-indev=avfoundation --enable-encoder=libx264,h264_videotoolbox,rawvideo \
     --enable-decoder=rawvideo --enable-demuxer=rawvideo --enable-muxer=rawvideo,h264 \
     --enable-parser=h264 --enable-protocol=pipe --enable-filter=scale,pad,format,null,anull \
-    --disable-ffplay --disable-ffprobe --disable-doc
+    --disable-ffplay --disable-ffprobe --disable-doc --disable-postproc
   make -j2
   make install
 )
