@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run on a native macOS CI runner after building the exact release archive.
 set -euo pipefail
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [[ "$(uname -s)" == Darwin ]] || { echo 'macOS runner required' >&2; exit 1; }
 arch="$(uname -m)"
 case "$arch" in arm64|x86_64) ;; *) echo 'Unsupported runner architecture' >&2; exit 1 ;; esac

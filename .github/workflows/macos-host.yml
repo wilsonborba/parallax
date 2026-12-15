@@ -102,7 +102,7 @@ jobs:
           tar -czf "host/target/$archive" -C "$stage" .
           (cd host/target && shasum -a 256 "$archive" > "$archive.sha256")
       - name: Test fresh and repeat installation from local release fixture
-        run: bash packaging/test-macos-install.sh
+        run: bash packaging/tests/test-macos-install.sh
       - uses: actions/upload-artifact@v4
         with:
           name: parallax-macos-experimental-${{ matrix.arch }}
