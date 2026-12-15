@@ -123,7 +123,8 @@ install_macos() {
   fi
   archive="parallax-macos-experimental-$arch.tar.gz"
   stage="$(mktemp -d "${TMPDIR:-/tmp}/parallax-install.XXXXXXXX")"
-  trap 'rm -rf -- "$stage"' EXIT
+  PRLX_TXN_STAGE="$stage"
+  trap 'rm -rf -- "$PRLX_TXN_STAGE"' EXIT
   say "Downloading experimental macOS host for $arch..."
   if [[ "$base" == https://* ]]; then
     curl --proto '=https' --tlsv1.2 -fLsS "$base/$archive" -o "$stage/$archive"
@@ -178,7 +179,69 @@ install_macos() {
       grep -Fq '<string>com.asodya.parallax.host</string>' "$app_bundle/Contents/Info.plist" ||
       fail "An existing application at $app_bundle is not a Parallax Host installation; move it aside first."
   fi
-  # Build the Finder entry in staging first. The shell entry resolves the
+  if [[ -e "$app_home" || -L "$app_home" ]]; then
+    [[ -d "$app_home" && ! -L "$app_home" ]] || fail "Existing Parallax home is not a regular directory."
+  fi
+  # Build everything beside its destination so each final rename stays on the
+  # same filesystem. Preserve unknown files and preferences in the existing home.
+  mkdir -p "$HOME/Library/Application Support" "$HOME/Applications" "$local_bin"
+  local new_home item_path
+  PRLX_TXN_RUNTIME_TXN="" PRLX_TXN_APP_TXN="" PRLX_TXN_LAUNCH_TXN="" PRLX_TXN_COMMITTED=0
+  PRLX_TXN_RUNTIME_STARTED=0 PRLX_TXN_APP_STARTED=0 PRLX_TXN_LAUNCH_STARTED=0
+  PRLX_TXN_HAD_RUNTIME=0 PRLX_TXN_HAD_APP=0 PRLX_TXN_HAD_LAUNCHER=0
+  PRLX_TXN_STAGE="$stage" PRLX_TXN_HOME="$app_home" PRLX_TXN_APP="$app_bundle" PRLX_TXN_LAUNCHER="$launcher"
+  mac_install_cleanup() {
+    local result=$? preserve=0 cleanup_path
+    trap - EXIT INT TERM
+    set +e
+    if [[ "$PRLX_TXN_COMMITTED" != 1 ]]; then
+      if [[ "$PRLX_TXN_LAUNCH_STARTED" == 1 ]]; then
+        if [[ "$PRLX_TXN_HAD_LAUNCHER" == 1 && -f "$PRLX_TXN_LAUNCH_TXN/previous" ]]; then
+          mv -f "$PRLX_TXN_LAUNCH_TXN/previous" "$PRLX_TXN_LAUNCHER" || preserve=1
+        elif [[ "$PRLX_TXN_HAD_LAUNCHER" == 0 ]]; then rm -f -- "$PRLX_TXN_LAUNCHER"; fi
+      fi
+      if [[ "$PRLX_TXN_APP_STARTED" == 1 ]]; then
+        if [[ -d "$PRLX_TXN_APP_TXN/previous.app" ]]; then
+          [[ ! -e "$PRLX_TXN_APP" ]] || rm -rf -- "$PRLX_TXN_APP"
+          mv "$PRLX_TXN_APP_TXN/previous.app" "$PRLX_TXN_APP" || preserve=1
+        elif [[ "$PRLX_TXN_HAD_APP" == 0 ]]; then rm -rf -- "$PRLX_TXN_APP"; fi
+      fi
+      if [[ "$PRLX_TXN_RUNTIME_STARTED" == 1 ]]; then
+        if [[ -d "$PRLX_TXN_RUNTIME_TXN/previous" ]]; then
+          [[ ! -e "$PRLX_TXN_HOME" ]] || rm -rf -- "$PRLX_TXN_HOME"
+          mv "$PRLX_TXN_RUNTIME_TXN/previous" "$PRLX_TXN_HOME" || preserve=1
+        elif [[ "$PRLX_TXN_HAD_RUNTIME" == 0 ]]; then rm -rf -- "$PRLX_TXN_HOME"; fi
+      fi
+    fi
+    rm -rf -- "$PRLX_TXN_STAGE"
+    if [[ "$preserve" == 0 ]]; then
+      for cleanup_path in "$PRLX_TXN_RUNTIME_TXN" "$PRLX_TXN_APP_TXN" "$PRLX_TXN_LAUNCH_TXN"; do
+        [[ -z "$cleanup_path" ]] || rm -rf -- "$cleanup_path"
+      done
+    else printf 'Could not complete rollback; recovery files remain under %s, %s and %s\n' "$PRLX_TXN_RUNTIME_TXN" "$PRLX_TXN_APP_TXN" "$PRLX_TXN_LAUNCH_TXN" >&2; fi
+    exit "$result"
+  }
+  trap mac_install_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  PRLX_TXN_RUNTIME_TXN="$(mktemp -d "$HOME/Library/Application Support/.parallax-install.XXXXXXXX")"
+  PRLX_TXN_APP_TXN="$(mktemp -d "$HOME/Applications/.parallax-install.XXXXXXXX")"
+  PRLX_TXN_LAUNCH_TXN="$(mktemp -d "$local_bin/.parallax-install.XXXXXXXX")"
+  new_home="$PRLX_TXN_RUNTIME_TXN/new"
+  mkdir "$new_home"
+  if [[ -d "$app_home" ]]; then
+    PRLX_TXN_HAD_RUNTIME=1
+    cp -RP "$app_home/." "$new_home/"
+  fi
+  [[ ! -d "$app_bundle" ]] || PRLX_TXN_HAD_APP=1
+  if [[ -f "$launcher" ]]; then
+    PRLX_TXN_HAD_LAUNCHER=1
+    cp -p "$launcher" "$PRLX_TXN_LAUNCH_TXN/previous"
+  fi
+  for item_path in bin lib LICENSES bin/prlx-hostd bin/prlx-host-ui bin/usb.py bin/ffmpeg version.json README.md LICENSE LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt LICENSES/FFmpeg-COPYING.GPLv3 LICENSES/x264-COPYING LICENSES/OpenSSL-APACHE-2.0.txt LICENSES/Intel-runtime-SOURCES.txt lib/libavcodec.61.dylib lib/libavdevice.61.dylib lib/libavfilter.10.dylib lib/libavformat.61.dylib lib/libavutil.59.dylib lib/libswresample.5.dylib lib/libswscale.8.dylib lib/libx264.165.dylib; do
+    [[ ! -L "$new_home/$item_path" ]] || fail "Existing Parallax path is a symbolic link: $item_path"
+  done
+  # Build the Finder entry in staging first. The executable resolves the
   # existing user-local launcher at runtime, including paths containing spaces.
   mkdir -p "$stage/Parallax Host.app/Contents/MacOS" "$stage/Parallax Host.app/Contents/Resources"
   cat > "$stage/Parallax Host.app/Contents/Info.plist" <<'PLIST'
@@ -203,31 +266,37 @@ PLIST
     sips -z "$scale" "$scale" "$stage/unpacked/parallax-logo.png" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
   done
   iconutil -c icns "$icons" -o "$stage/Parallax Host.app/Contents/Resources/AppIcon.icns"
-  mkdir -p "$app_home/bin" "$app_home/LICENSES" "$local_bin" "$HOME/Applications"
-  install -m 0755 "$stage/unpacked/prlx-hostd" "$app_home/bin/prlx-hostd"
-  install -m 0755 "$stage/unpacked/prlx-host-ui" "$app_home/bin/prlx-host-ui"
-  install -m 0644 "$stage/unpacked/usb.py" "$app_home/bin/usb.py"
-  install -m 0644 "$stage/unpacked/version.json" "$app_home/version.json"
-  install -m 0644 "$stage/unpacked/README.md" "$app_home/README.md"
-  install -m 0644 "$stage/unpacked/LICENSE" "$app_home/LICENSE"
-  install -m 0644 "$stage/unpacked/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$app_home/LICENSES/Ubuntu-Font-Licence-1.0.txt"
-  install -m 0644 "$stage/unpacked/LICENSES/NotoSansThai-OFL-1.1.txt" "$app_home/LICENSES/NotoSansThai-OFL-1.1.txt"
+  mkdir -p "$new_home/bin" "$new_home/LICENSES"
+  install -m 0755 "$stage/unpacked/prlx-hostd" "$new_home/bin/prlx-hostd"
+  install -m 0755 "$stage/unpacked/prlx-host-ui" "$new_home/bin/prlx-host-ui"
+  install -m 0644 "$stage/unpacked/usb.py" "$new_home/bin/usb.py"
+  install -m 0644 "$stage/unpacked/version.json" "$new_home/version.json"
+  install -m 0644 "$stage/unpacked/README.md" "$new_home/README.md"
+  install -m 0644 "$stage/unpacked/LICENSE" "$new_home/LICENSE"
+  install -m 0644 "$stage/unpacked/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$new_home/LICENSES/Ubuntu-Font-Licence-1.0.txt"
+  install -m 0644 "$stage/unpacked/LICENSES/NotoSansThai-OFL-1.1.txt" "$new_home/LICENSES/NotoSansThai-OFL-1.1.txt"
   if [[ "$arch" == x86_64 ]]; then
-    mkdir -p "$app_home/lib"
-    install -m 0755 "$stage/unpacked/ffmpeg" "$app_home/bin/ffmpeg"
+    mkdir -p "$new_home/lib"
+    install -m 0755 "$stage/unpacked/ffmpeg" "$new_home/bin/ffmpeg"
     for item in libavcodec.61.dylib libavdevice.61.dylib libavfilter.10.dylib libavformat.61.dylib libavutil.59.dylib libswresample.5.dylib libswscale.8.dylib libx264.165.dylib; do
-      install -m 0755 "$stage/unpacked/lib/$item" "$app_home/lib/$item"
+      install -m 0755 "$stage/unpacked/lib/$item" "$new_home/lib/$item"
     done
     for item in FFmpeg-COPYING.GPLv3 x264-COPYING OpenSSL-APACHE-2.0.txt Intel-runtime-SOURCES.txt; do
-      install -m 0644 "$stage/unpacked/LICENSES/$item" "$app_home/LICENSES/$item"
+      install -m 0644 "$stage/unpacked/LICENSES/$item" "$new_home/LICENSES/$item"
     done
   fi
-  install -m 0755 "$stage/unpacked/parallax" "$launcher"
-  if [[ -d "$app_bundle" ]]; then mv "$app_bundle" "$stage/previous.app"; fi
-  if ! mv "$stage/Parallax Host.app" "$app_bundle"; then
-    [[ ! -d "$stage/previous.app" ]] || mv "$stage/previous.app" "$app_bundle"
-    fail "Could not install Parallax Host.app."
-  fi
+  install -m 0755 "$stage/unpacked/parallax" "$PRLX_TXN_LAUNCH_TXN/new"
+  cp -RP "$stage/Parallax Host.app" "$PRLX_TXN_APP_TXN/new.app"
+
+  PRLX_TXN_RUNTIME_STARTED=1
+  if [[ "$PRLX_TXN_HAD_RUNTIME" == 1 ]]; then mv "$app_home" "$PRLX_TXN_RUNTIME_TXN/previous"; fi
+  mv "$new_home" "$app_home"
+  PRLX_TXN_APP_STARTED=1
+  if [[ "$PRLX_TXN_HAD_APP" == 1 ]]; then mv "$app_bundle" "$PRLX_TXN_APP_TXN/previous.app"; fi
+  mv "$PRLX_TXN_APP_TXN/new.app" "$app_bundle"
+  PRLX_TXN_LAUNCH_STARTED=1
+  mv -f "$PRLX_TXN_LAUNCH_TXN/new" "$launcher"
+  PRLX_TXN_COMMITTED=1
   say "Installed experimental macOS host for this user."
   printf '\nOpen Parallax Host from Finder:  %s\n' "$app_bundle"
   printf 'Open the host UI from Terminal: "%s"\n' "$launcher"
@@ -237,8 +306,8 @@ PLIST
   printf 'Grant Screen Recording permission to Terminal or the process launching Parallax.\n'
   printf 'The preview is not Developer ID signed or notarized.\n'
   case ":$PATH:" in *":$local_bin:"*) ;; *) printf 'Add %s to PATH to run parallax by name.\n' "$local_bin" ;; esac
-  rm -rf -- "$stage"
-  trap - EXIT
+  rm -rf -- "$stage" "$PRLX_TXN_RUNTIME_TXN" "$PRLX_TXN_APP_TXN" "$PRLX_TXN_LAUNCH_TXN"
+  trap - EXIT INT TERM
   if [[ "$RUN_AFTER_INSTALL" -eq 1 ]]; then exec "$launcher"; fi
 }
 
