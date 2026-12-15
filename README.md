@@ -80,8 +80,18 @@ ffmpeg -f avfoundation -list_devices true -i ""
 cargo run --locked --release --manifest-path host/Cargo.toml --bin prlx-hostd -- --display "Capture screen 0"
 ```
 
-The macOS source backend captures one existing display at 1280×720. Virtual monitor creation requires Linux/X11.
-A macOS binary and physical-device validation are pending.
+The macOS backend captures one existing display at 1280×720. Virtual monitor creation requires Linux/X11.
+An experimental CI preview archive contains the host daemon and UI. It requires Homebrew FFmpeg 7
+and its dependencies on the matching Mac architecture; install it and set `PATH` as shown above.
+After downloading the archive, unpack it and run the UI:
+
+```bash
+mkdir parallax-macos-preview
+tar -xzf parallax-macos-experimental-$(uname -m).tar.gz -C parallax-macos-preview
+./parallax-macos-preview/prlx-host-ui
+```
+
+The preview is not Developer ID signed or notarized, and physical capture validation is pending.
 
 ## Build a `.deb` package (Debian)
 
