@@ -182,6 +182,8 @@ stage_package_tree() {
   install -m 0644 "$REPO_ROOT/packaging/templates/parallax.desktop" "$pkg_root/usr/share/applications/parallax.desktop"
   install -m 0644 "$REPO_ROOT/packaging/assets/parallax.svg" "$pkg_root/usr/share/icons/hicolor/scalable/apps/parallax.svg"
   install -m 0644 "$REPO_ROOT/README.md" "$pkg_root/usr/share/doc/parallax-host/README.md"
+  install -m 0644 "$REPO_ROOT/LICENSES/Ubuntu-Font-Licence-1.0.txt" "$pkg_root/usr/share/doc/parallax-host/Ubuntu-Font-Licence-1.0.txt"
+  install -m 0644 "$REPO_ROOT/LICENSES/NotoSansThai-OFL-1.1.txt" "$pkg_root/usr/share/doc/parallax-host/NotoSansThai-OFL-1.1.txt"
 }
 
 build_deb() {
