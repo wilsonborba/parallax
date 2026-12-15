@@ -34,14 +34,14 @@ jobs:
           fetch-depth: 0
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - name: Test release tag timestamp discovery
+        run: bash packaging/tests/test-release-tag-timestamp.sh
       - name: Set release deployment timestamp
         env:
           MANUAL_DEPLOYED_AT: ${{ inputs.deployed_at }}
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            epoch="$(git for-each-ref --format='%(taggerdate:unix)' "refs/tags/$GITHUB_REF_NAME")"
-            [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "Release tag must be annotated" >&2; exit 1; }
-            deployed_at="$(TZ=Asia/Bangkok date -r "$epoch" '+%Y-%m-%dT%H:%M:%S')+07:00"
+            deployed_at="$(bash packaging/release-tag-timestamp.sh "$GITHUB_REF_NAME")"
           else
             deployed_at="$MANUAL_DEPLOYED_AT"
           fi
