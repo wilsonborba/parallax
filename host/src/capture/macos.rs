@@ -13,6 +13,7 @@ pub struct MacCapture {
 }
 
 pub fn open(display: &str) -> Result<MacCapture, String> {
+    let selector = crate::display::macos_capture_selector(display)?;
     let filter = format!(
         "scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
     );
@@ -29,7 +30,7 @@ pub fn open(display: &str) -> Result<MacCapture, String> {
             "-capture_cursor",
             "1",
             "-i",
-            &format!("{display}:none"),
+            &format!("{selector}:none"),
             "-vf",
             &filter,
             "-pix_fmt",

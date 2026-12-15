@@ -513,6 +513,7 @@ fn validate_display_id(display_id: &str) -> Result<(), String> {
         return Err("display id is required".to_string());
     }
     // Allow explicit X11 display selectors while still validating monitor ids.
+    #[cfg(not(target_os = "macos"))]
     if display_id.starts_with(':') {
         return Ok(());
     }
