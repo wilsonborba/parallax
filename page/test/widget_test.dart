@@ -47,7 +47,12 @@ void main() {
     expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.quest);
     await showRoute('/v1/downloads');
     expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.download);
-    for (final file in ['parallax-quest.apk', 'parallax-host_0.2.0_amd64.deb']) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pump();
+    for (final file in ['parallax-quest.apk', 'parallax-host_0.2.0_amd64.deb', 'parallax-macos-experimental-arm64.tar.gz']) {
       final link = find.byWidgetPredicate((widget) =>
         widget is Semantics && widget.properties.link == true &&
         widget.properties.linkUrl?.path.endsWith('/$file') == true,

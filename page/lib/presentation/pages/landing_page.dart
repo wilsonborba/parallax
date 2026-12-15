@@ -1511,6 +1511,7 @@ class _Downloads extends StatelessWidget {
         for (final (label, file) in [
           ('Meta Quest · Android 10+ (.apk)', 'parallax-quest.apk'),
           ('Debian 13 · Linux x86-64 (.deb)', 'parallax-host_0.2.0_amd64.deb'),
+          ('macOS · Apple Silicon (Experimental)', 'parallax-macos-experimental-arm64.tar.gz'),
         ])
           Padding(padding: const EdgeInsets.only(bottom: 16), child:
             Semantics(
