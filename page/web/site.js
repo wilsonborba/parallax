@@ -187,15 +187,16 @@
     const entries = [
       ['siteReceiver', 'sitePlatformQuest', assets?.quest_apk, 'siteGetApk', 'apk'],
       ['siteHost', 'sitePlatformLinux', assets?.linux_deb, 'siteGetDeb', 'linux'],
-      ['siteHost', 'sitePlatformMacArm', assets?.macos_arm64_archive, 'siteGetMacArm', 'mac'],
-      ['siteHost', 'sitePlatformMacIntel', assets?.macos_x86_64_archive, 'siteGetMacIntel', 'mac'],
+      ['siteHost', 'sitePlatformMacArm', assets?.macos_arm64_archive, 'siteGetMacArm', 'mac-arm'],
+      ['siteHost', 'sitePlatformMacIntel', assets?.macos_x86_64_archive, 'siteGetMacIntel', 'mac-intel'],
       ['siteHost', 'siteWindows', null, 'siteUnavailable', 'windows'],
     ];
     const cards = entries.map(([kind, label, file, action, platform]) => `
       <article class="card">
         <p class="eyebrow">${t(kind)}</p>
         <h2>${t(label)}</h2>
-        <p class="download-description">${platform === 'mac' ? t('siteMacNote') :
+        <p class="download-description">${platform === 'mac-arm' ? t('siteMacArmNote') :
+          platform === 'mac-intel' ? t('siteMacIntelNote') :
           platform === 'windows' ? t('siteWindowsNote') : `${t('siteRelease')} ${escape(assets?.native_version || '')}`}</p>
         ${file ? `<a class="button primary" href="${release}/${escape(file)}">
           ${t(action)} <span aria-hidden="true">↗</span>

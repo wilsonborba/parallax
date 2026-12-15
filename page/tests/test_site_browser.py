@@ -201,6 +201,22 @@ class SiteBrowserTest(unittest.TestCase):
         self.visit('/v1/community')
         self.assertTrue(self.js("!!document.querySelector('main a[href=\"https://github.com/wilsonborba/parallax\"]')"))
 
+    def test_download_prerequisites_in_each_language(self):
+        self.command('Emulation.setDeviceMetricsOverride', {'width': 1024, 'height': 800, 'deviceScaleFactor': 1, 'mobile': False})
+        self.visit('/v1/download')
+        for lang in ('en', 'pt', 'th'):
+            self.js(f"document.querySelector('#language').value='{lang}'; document.querySelector('#language').dispatchEvent(new Event('change'))")
+            self.wait_for(f"document.documentElement.lang === '{lang}'")
+            cards = self.js("[...document.querySelectorAll('.download-list .card')].map(e => e.innerText)")
+            self.assertIn('Homebrew', cards[2], (lang, cards[2]))
+            self.assertIn('FFmpeg 7', cards[2], (lang, cards[2]))
+            self.assertIn('FFmpeg', cards[3], (lang, cards[3]))
+            self.assertIn('x264', cards[3], (lang, cards[3]))
+            self.assertNotIn('Homebrew', cards[3], (lang, cards[3]))
+            summary = self.js("document.querySelector('#install').innerText")
+            for word in ('Linux', 'macOS', 'Intel', 'Apple Silicon', 'Homebrew'):
+                self.assertIn(word, summary, (lang, summary))
+
     def test_keyboard_navigation_and_mobile_escape(self):
         self.command('Emulation.setDeviceMetricsOverride', {'width': 1024, 'height': 800, 'deviceScaleFactor': 1, 'mobile': False})
         self.visit('/v1/home')
