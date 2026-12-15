@@ -51,6 +51,8 @@ cmp "$fixture/expected/parallax-logo.png" "$root/page/assets/img/logo.png"
 file "$app_bundle/Contents/MacOS/parallax-host" | grep -F "$arch"
 test -s "$app_bundle/Contents/Resources/AppIcon.icns"
 plutil -lint "$app_bundle/Contents/Info.plist"
+/usr/bin/codesign --verify --strict "$app_bundle"
+/usr/bin/codesign -dv "$app_bundle" 2>&1 | grep -F 'Identifier=com.asodya.parallax.host'
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Contents/Info.plist")" == com.asodya.parallax.host ]]
 HOME="$fixture/home" "$launcher" usb --help | grep -F 'Usage: parallax usb'
 HOME="$fixture/home" "$launcher" ui --help | grep -F 'Usage: prlx-host-ui'
