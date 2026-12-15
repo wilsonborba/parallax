@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::control::crypto;
 use crate::control::protocol::{Frame, MessageType};
+use crate::core::logging;
 use crate::display;
+use crate::stream::secure::VideoSecurity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeState {
@@ -17,11 +19,23 @@ pub enum HandshakeState {
 pub trait StreamCoordinator: Send + Sync {
     fn start_stream(&self, stream_id: u32) -> Result<(), String>;
     fn stop_stream(&self, stream_id: u32) -> Result<(), String>;
-    fn set_target(&self, target: String) -> Result<(), String>;
+    fn stop_owned_stream(
+        &self,
+        stream_id: u32,
+        security: &Arc<VideoSecurity>,
+    ) -> Result<(), String>;
+    fn activate_stream(
+        &self,
+        stream_id: u32,
+        target: Option<String>,
+        security: Arc<VideoSecurity>,
+    ) -> Result<(), String>;
+    fn release_session(&self, security: &Arc<VideoSecurity>);
     fn list_streams(&self) -> Result<String, String>;
     fn set_stream_config(
         &self,
         stream_id: u32,
+        security: &Arc<VideoSecurity>,
         display: Option<String>,
         bind_addr: Option<String>,
         target_addr: Option<String>,
@@ -42,6 +56,7 @@ pub struct DaemonStatus {
     pub state: DaemonState,
     pub pin: Option<String>,
     pub qr_uri: Option<String>,
+    pub authenticated_sessions: usize,
 }
 
 pub struct Session {
@@ -55,6 +70,9 @@ pub struct Session {
     used_nonces: HashSet<[u8; crypto::NONCE_LEN]>,
     master_key: Vec<u8>,
     session_key: Option<Vec<u8>>,
+    video_key: [u8; 32],
+    video_security: Arc<VideoSecurity>,
+    target_port: Option<u16>,
 }
 
 impl Session {
@@ -65,7 +83,12 @@ impl Session {
         client_addr: SocketAddr,
         default_target_port: Option<u16>,
     ) -> Self {
+        let video_key = crypto::generate_nonce();
+        let video_security = Arc::new(VideoSecurity::new(video_key));
         Self {
+            video_key,
+            video_security,
+            target_port: None,
             state: HandshakeState::AwaitHello,
             master_key: crypto::derive_master_key(&pairing_token),
             pairing_token,
@@ -81,12 +104,12 @@ impl Session {
 
     pub fn handle_frame(&mut self, frame: Frame) -> Vec<Frame> {
         let msg = frame.message_type;
-        eprintln!(
-            "[control] rx from {} state={:?} msg={:?}",
-            self.client_addr, self.state, msg
+        logging::debug(
+            "control",
+            format!("Received {msg:?} state={:?}", self.state),
         );
         let responses = match msg {
-            MessageType::Hello => self.handle_hello(),
+            MessageType::Hello => self.handle_hello(frame.payload),
             MessageType::PairRequest => self.handle_pair_request(frame.payload),
             MessageType::AuthResponse => self.handle_auth_response(frame.payload),
             MessageType::StartStream => self.handle_start_stream(frame.payload),
@@ -103,35 +126,45 @@ impl Session {
                 b"Unexpected message".to_vec(),
             )],
         };
-        eprintln!(
-            "[control] tx to {} count={} for msg={:?}",
-            self.client_addr,
-            responses.len(),
-            msg
+        logging::debug(
+            "control",
+            format!("Responded to {msg:?} with {} frame(s)", responses.len()),
         );
         responses
     }
 
-    fn handle_hello(&mut self) -> Vec<Frame> {
+    pub fn is_paired(&self) -> bool {
+        self.state == HandshakeState::Paired
+    }
+
+    fn handle_hello(&mut self, payload: Vec<u8>) -> Vec<Frame> {
+        if payload != b"secure=2" {
+            return vec![Frame::new(
+                MessageType::Error,
+                b"incompatible peer: secure protocol 2 required".to_vec(),
+            )];
+        }
         if self.state == HandshakeState::AwaitHello {
             self.state = HandshakeState::AwaitPairing;
-            self.update_daemon_state(DaemonState::Waiting);
         }
 
-        vec![Frame::new(MessageType::HelloAck, b"prlx-host".to_vec())]
+        vec![Frame::new(MessageType::HelloAck, b"secure=2".to_vec())]
     }
 
     fn handle_pair_request(&mut self, payload: Vec<u8>) -> Vec<Frame> {
         if self.state == HandshakeState::AwaitHello {
             return vec![Frame::new(MessageType::Error, b"hello required".to_vec())];
         }
+        if self.state == HandshakeState::Paired {
+            return vec![Frame::new(MessageType::Error, b"already paired".to_vec())];
+        }
 
         let (token, target_port) = match parse_pair_request(payload) {
             Ok(token) => token,
             Err(_) => {
-                eprintln!(
-                    "[control] PairRequest parse failed from {} (state={:?})",
-                    self.client_addr, self.state
+                logging::warn(
+                    "control",
+                    "PairRequest parse failed from <redacted> (state=<redacted>)",
                 );
                 return vec![Frame::new(
                     MessageType::PairReject,
@@ -142,34 +175,25 @@ impl Session {
 
         if token == self.pairing_token {
             if self.state == HandshakeState::AwaitAuth {
-                eprintln!(
-                    "[control] PairRequest received while auth pending from {}",
-                    self.client_addr
+                logging::debug(
+                    "control",
+                    "PairRequest received while auth pending from <redacted>",
                 );
                 return vec![Frame::new(MessageType::Error, b"auth in progress".to_vec())];
             }
-            if let Some(target_port) = target_port.or(self.default_target_port) {
-                let target = format!("{}:{}", self.client_addr.ip(), target_port);
-                if let Err(err) = self.stream.set_target(target) {
-                    eprintln!(
-                        "[control] Failed to set stream target for {}: {}",
-                        self.client_addr, err
-                    );
-                    return vec![Frame::new(MessageType::Error, err.into_bytes())];
-                }
-            }
-            eprintln!(
-                "[control] PairRequest accepted for {} (token match, target_port={:?})",
-                self.client_addr, target_port
+            self.target_port = target_port.or(self.default_target_port);
+            logging::debug(
+                "control",
+                "PairRequest accepted for <redacted> (token match, target_port=<redacted>)",
             );
             let nonce = self.next_nonce();
             self.pending_nonce = Some(nonce);
             self.state = HandshakeState::AwaitAuth;
             vec![Frame::new(MessageType::AuthChallenge, nonce.to_vec())]
         } else {
-            eprintln!(
-                "[control] PairRequest rejected for {} (token mismatch)",
-                self.client_addr
+            logging::warn(
+                "control",
+                "PairRequest rejected for <redacted> (token mismatch)",
             );
             vec![Frame::new(
                 MessageType::PairReject,
@@ -180,9 +204,9 @@ impl Session {
 
     fn handle_auth_response(&mut self, payload: Vec<u8>) -> Vec<Frame> {
         if self.state != HandshakeState::AwaitAuth {
-            eprintln!(
-                "[control] AuthResponse unexpected from {} (state={:?})",
-                self.client_addr, self.state
+            logging::warn(
+                "control",
+                "AuthResponse unexpected from <redacted> (state=<redacted>)",
             );
             return vec![Frame::new(
                 MessageType::Error,
@@ -191,10 +215,9 @@ impl Session {
         }
 
         if payload.len() != crypto::HMAC_LEN {
-            eprintln!(
-                "[control] AuthResponse invalid length from {} (len={})",
-                self.client_addr,
-                payload.len()
+            logging::warn(
+                "control",
+                "AuthResponse invalid length from <redacted> (len=<redacted>)",
             );
             return vec![Frame::new(
                 MessageType::Error,
@@ -205,10 +228,7 @@ impl Session {
         let nonce = match self.pending_nonce.take() {
             Some(nonce) => nonce,
             None => {
-                eprintln!(
-                    "[control] AuthResponse missing nonce for {}",
-                    self.client_addr
-                );
+                logging::warn("control", "AuthResponse missing nonce for <redacted>");
                 return vec![Frame::new(
                     MessageType::Error,
                     b"auth challenge missing".to_vec(),
@@ -217,27 +237,23 @@ impl Session {
         };
 
         if self.used_nonces.contains(&nonce) {
-            eprintln!(
-                "[control] AuthResponse nonce reused for {}",
-                self.client_addr
-            );
+            logging::warn("control", "AuthResponse nonce reused for <redacted>");
             return vec![Frame::new(MessageType::Error, b"nonce reused".to_vec())];
         }
 
         let session_key = crypto::derive_session_key(&self.master_key, &nonce);
         if !crypto::verify_hmac_sha256(&session_key, &nonce, &payload) {
-            eprintln!(
-                "[control] AuthResponse HMAC failed for {}",
-                self.client_addr
-            );
+            logging::warn("control", "AuthResponse HMAC failed for <redacted>");
             return vec![Frame::new(MessageType::PairReject, b"auth failed".to_vec())];
         }
 
         self.used_nonces.insert(nonce);
         self.session_key = Some(session_key);
         self.state = HandshakeState::Paired;
-        self.update_daemon_state(DaemonState::Connected);
-        vec![Frame::new(MessageType::PairAccept, Vec::new())]
+        if let Ok(mut status) = self.daemon_status.lock() {
+            status.authenticated_sessions += 1;
+        }
+        vec![Frame::new(MessageType::PairAccept, self.video_key.to_vec())]
     }
 
     fn handle_start_stream(&mut self, payload: Vec<u8>) -> Vec<Frame> {
@@ -250,9 +266,18 @@ impl Session {
             Err(err) => return vec![Frame::new(MessageType::Error, err.into_bytes())],
         };
 
+        let target = self
+            .target_port
+            .and_then(|port| port.checked_add((stream_id.saturating_sub(1)) as u16))
+            .map(|port| SocketAddr::new(self.client_addr.ip(), port).to_string());
+        if let Err(err) =
+            self.stream
+                .activate_stream(stream_id, target, Arc::clone(&self.video_security))
+        {
+            return vec![Frame::new(MessageType::Error, err.into_bytes())];
+        }
         match self.stream.start_stream(stream_id) {
             Ok(()) => {
-                self.update_daemon_state(DaemonState::Streaming);
                 vec![Frame::new(MessageType::StreamStarted, Vec::new())]
             }
             Err(err) => vec![Frame::new(MessageType::Error, err.into_bytes())],
@@ -269,9 +294,11 @@ impl Session {
             Err(err) => return vec![Frame::new(MessageType::Error, err.into_bytes())],
         };
 
-        match self.stream.stop_stream(stream_id) {
+        match self
+            .stream
+            .stop_owned_stream(stream_id, &self.video_security)
+        {
             Ok(()) => {
-                self.update_daemon_state(DaemonState::Connected);
                 vec![Frame::new(MessageType::StreamStopped, Vec::new())]
             }
             Err(err) => vec![Frame::new(MessageType::Error, err.into_bytes())],
@@ -301,6 +328,7 @@ impl Session {
 
         match self.stream.set_stream_config(
             parsed.stream_id,
+            &self.video_security,
             parsed.display,
             parsed.bind_addr,
             parsed.target_addr,
@@ -319,13 +347,13 @@ impl Session {
             return vec![Frame::new(MessageType::Error, b"pairing required".to_vec())];
         }
 
-        eprintln!("[control] list_displays requested by {}", self.client_addr);
+        logging::debug("control", "list_displays requested by <redacted>");
         let physical = match display::list_displays() {
             Ok(displays) => displays,
             Err(err) => {
-                eprintln!(
-                    "[control] list_displays physical failed for {}: {}",
-                    self.client_addr, err
+                logging::warn(
+                    "control",
+                    "list_displays physical failed for <redacted>: <redacted>",
                 );
                 return vec![Frame::new(MessageType::Error, err.into_bytes())];
             }
@@ -334,18 +362,16 @@ impl Session {
         let virtuals = match display::list_virtual_displays() {
             Ok(displays) => displays,
             Err(err) => {
-                eprintln!(
-                    "[control] list_displays virtual failed for {}: {}",
-                    self.client_addr, err
+                logging::warn(
+                    "control",
+                    "list_displays virtual failed for <redacted>: <redacted>",
                 );
                 return vec![Frame::new(MessageType::Error, err.into_bytes())];
             }
         };
-        eprintln!(
-            "[control] list_displays result for {}: physical={} virtual={}",
-            self.client_addr,
-            physical.len(),
-            virtuals.len()
+        logging::debug(
+            "control",
+            "list_displays result for <redacted>: physical=<redacted> virtual=<redacted>",
         );
 
         let mut payload = String::new();
@@ -380,9 +406,9 @@ impl Session {
         let raw = match String::from_utf8(payload) {
             Ok(value) => value,
             Err(_) => {
-                eprintln!(
-                    "[control] add_virtual_display invalid utf8 from {}",
-                    self.client_addr
+                logging::warn(
+                    "control",
+                    "add_virtual_display invalid utf8 from <redacted>",
                 );
                 return vec![Frame::new(
                     MessageType::Error,
@@ -390,10 +416,7 @@ impl Session {
                 )];
             }
         };
-        eprintln!(
-            "[control] add_virtual_display from {} payload={}",
-            self.client_addr, raw
-        );
+        logging::info("control", "Virtual display requested");
 
         let parts: Vec<&str> = raw.split(',').collect();
         if parts.len() != 5 {
@@ -435,9 +458,9 @@ impl Session {
                 b"virtual display added".to_vec(),
             )],
             Err(err) => {
-                eprintln!(
-                    "[control] add_virtual_display failed for {}: {}",
-                    self.client_addr, err
+                logging::warn(
+                    "control",
+                    "add_virtual_display failed for <redacted>: <redacted>",
                 );
                 vec![Frame::new(MessageType::Error, err.into_bytes())]
             }
@@ -452,9 +475,9 @@ impl Session {
         let id = match String::from_utf8(payload) {
             Ok(value) => value.trim().to_string(),
             Err(_) => {
-                eprintln!(
-                    "[control] remove_virtual_display invalid utf8 from {}",
-                    self.client_addr
+                logging::warn(
+                    "control",
+                    "remove_virtual_display invalid utf8 from <redacted>",
                 );
                 return vec![Frame::new(
                     MessageType::Error,
@@ -462,10 +485,7 @@ impl Session {
                 )];
             }
         };
-        eprintln!(
-            "[control] remove_virtual_display from {} id={}",
-            self.client_addr, id
-        );
+        logging::info("control", "Virtual display removal requested");
 
         if id.is_empty() {
             return vec![Frame::new(
@@ -500,32 +520,14 @@ impl Session {
             return vec![Frame::new(MessageType::Error, b"pairing required".to_vec())];
         }
 
-        let raw = match String::from_utf8(payload) {
-            Ok(value) => value,
-            Err(_) => {
-                return vec![Frame::new(
-                    MessageType::Error,
-                    b"invalid client log payload".to_vec(),
-                )];
-            }
-        };
-
-        let mut level = "INFO".to_string();
-        let mut message = String::new();
-        for line in raw.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                match k {
-                    "level" => level = v.to_uppercase(),
-                    "message" => message = v.to_string(),
-                    _ => {}
-                }
-            }
+        if String::from_utf8(payload).is_err() {
+            return vec![Frame::new(
+                MessageType::Error,
+                b"invalid client log payload".to_vec(),
+            )];
         }
-        if message.is_empty() {
-            message = raw;
-        }
-
-        eprintln!("[client-log][{}][{}] {}", self.client_addr, level, message);
+        // Client-provided log text is untrusted and can contain secrets.
+        logging::debug("control", "Received client diagnostic event");
 
         vec![Frame::new(MessageType::ClientLogAck, b"ok".to_vec())]
     }
@@ -538,10 +540,15 @@ impl Session {
             }
         }
     }
+}
 
-    fn update_daemon_state(&self, state: DaemonState) {
-        if let Ok(mut status) = self.daemon_status.lock() {
-            status.state = state;
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.state == HandshakeState::Paired {
+            self.stream.release_session(&self.video_security);
+            if let Ok(mut status) = self.daemon_status.lock() {
+                status.authenticated_sessions = status.authenticated_sessions.saturating_sub(1);
+            }
         }
     }
 }

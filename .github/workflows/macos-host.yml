@@ -2,50 +2,207 @@ name: macOS host build
 
 on:
   push:
-    branches: [feature/quest-cable-downloads, fix/150-release-validation]
+    branches: [feature/quest-cable-downloads, fix/150-release-validation, feature/159-secure-streaming]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      deployed_at:
+        description: 'Release deployment time (YYYY-MM-DDTHH:mm:ss+07:00); leave empty for development'
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            runtime: homebrew
+          - runner: macos-15-intel
+            arch: x86_64
+            runtime: bundled
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - name: Install FFmpeg and pkg-config
-        run: brew install ffmpeg@7 pkg-config
+        with:
+          fetch-depth: 0
+      - name: Verify runner architecture
+        run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - name: Set release deployment timestamp
+        env:
+          MANUAL_DEPLOYED_AT: ${{ inputs.deployed_at }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            epoch="$(git for-each-ref --format='%(taggerdate:unix)' "refs/tags/$GITHUB_REF_NAME")"
+            [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "Release tag must be annotated" >&2; exit 1; }
+            deployed_at="$(TZ=Asia/Bangkok date -r "$epoch" '+%Y-%m-%dT%H:%M:%S')+07:00"
+          else
+            deployed_at="$MANUAL_DEPLOYED_AT"
+          fi
+          echo "PARALLAX_DEPLOYED_AT=$deployed_at" >> "$GITHUB_ENV"
+      - name: Install Homebrew build dependencies
+        if: matrix.runtime == 'homebrew'
+        run: brew install ffmpeg@7 openssl@3 pkg-config
+      - name: Identify compiler and SDK
+        id: compiler-identity
+        run: |
+          fingerprint="$( { rustc -Vv; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; } | shasum -a 256 | awk '{print $1}')"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Install Intel build utilities
+        if: matrix.runtime == 'bundled'
+        run: |
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == x86_64 ]]
+          for dependency in openssl@3 pkg-config nasm; do
+            brew list --versions "$dependency" >/dev/null || brew install "$dependency"
+          done
+      - name: Restore pinned Intel media runtime cache
+        if: matrix.runtime == 'bundled'
+        id: intel-runtime-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/parallax-intel-runtime/prefix
+            ${{ runner.temp }}/parallax-intel-runtime/sources
+          key: macos-intel-media-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler-identity.outputs.fingerprint }}-${{ hashFiles('packaging/build-macos-intel-runtime.sh') }}
+      - name: Verify cached Intel source archives
+        if: matrix.runtime == 'bundled' && steps.intel-runtime-cache.outputs.cache-hit == 'true'
+        run: |
+          cd "$RUNNER_TEMP/parallax-intel-runtime/sources"
+          printf '%s  %s\n' \
+            d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f ffmpeg-7.1.6.tar.xz \
+            6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224 x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2 | shasum -a 256 -c -
+      - name: Build Intel FFmpeg and x264 on the hosted runner
+        if: matrix.runtime == 'bundled' && steps.intel-runtime-cache.outputs.cache-hit != 'true'
+        env:
+          PARALLAX_INTEL_BUILD_DIR: ${{ runner.temp }}/parallax-intel-runtime
+        run: bash packaging/build-macos-intel-runtime.sh
+      - name: Save pinned Intel media runtime cache
+        if: matrix.runtime == 'bundled' && steps.intel-runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/parallax-intel-runtime/prefix
+            ${{ runner.temp }}/parallax-intel-runtime/sources
+          key: macos-intel-media-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler-identity.outputs.fingerprint }}-${{ hashFiles('packaging/build-macos-intel-runtime.sh') }}
+      - name: Identify host build inputs
+        id: host-build-identity
+        run: |
+          if [[ "${{ matrix.runtime }}" == bundled ]]; then
+            avcodec="$RUNNER_TEMP/parallax-intel-runtime/prefix/lib/libavcodec.61.dylib"
+            x264="$RUNNER_TEMP/parallax-intel-runtime/prefix/lib/libx264.165.dylib"
+            ssl="$(brew --prefix openssl@3)/lib/libssl.a"
+            crypto="$(brew --prefix openssl@3)/lib/libcrypto.a"
+          else
+            avcodec="$(brew --prefix ffmpeg@7)/lib/libavcodec.61.dylib"
+            x264="$avcodec"
+            ssl="$(brew --prefix openssl@3)/lib/libssl.3.dylib"
+            crypto="$(brew --prefix openssl@3)/lib/libcrypto.3.dylib"
+          fi
+          # The exact timestamp is part of the key: development and release bytes never alias.
+          fingerprint="$( { printf '%s\n' "$PARALLAX_DEPLOYED_AT"; rustc -Vv; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; shasum -a 256 "$avcodec" "$x264" "$ssl" "$crypto"; } | shasum -a 256 | awk '{print $1}')"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore host release build cache
+        id: host-build-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: host/target/release
+          key: macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-${{ hashFiles('host/Cargo.toml', 'host/Cargo.lock', 'host/build.rs', 'host/src/**', 'proto/**') }}
+          restore-keys: |
+            macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-
+      - name: Remove cached application on a partial hit
+        if: steps.host-build-cache.outputs.cache-hit != 'true' && steps.host-build-cache.outputs.cache-matched-key != ''
+        working-directory: host
+        run: cargo clean -p host --release
       - name: Build host binaries
         working-directory: host
         run: |
-          export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
-          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-          ffmpeg -version | head -1
+          if [[ "${{ matrix.runtime }}" == bundled ]]; then
+            prefix="$RUNNER_TEMP/parallax-intel-runtime/prefix"
+            export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig"
+            export OPENSSL_DIR="$(brew --prefix openssl@3)"
+            export OPENSSL_STATIC=1
+            test -f "$OPENSSL_DIR/lib/libssl.a" && test -f "$OPENSSL_DIR/lib/libcrypto.a"
+            export DYLD_LIBRARY_PATH="$prefix/lib"
+            export RUSTFLAGS="-C link-arg=-Wl,-headerpad_max_install_names"
+          else
+            export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+            export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            export OPENSSL_DIR="$(brew --prefix openssl@3)"
+          fi
           pkg-config --modversion libavcodec
           cargo build --locked --release --jobs 2 --bin prlx-hostd --bin prlx-host-ui
-      - name: Check daemon help
+          cargo test --locked --release --jobs 2 --lib version_http::tests::serves_version_only_on_loopback
+          cargo test --locked --release --jobs 2 --lib accepted_nonblocking
+          cargo test --locked --release --jobs 2 --lib status_socket_rejects_oversized_command
+          cargo test --locked --release --jobs 2 --lib status_command_has_a_wall_clock_deadline
+      - name: Save host release build cache
+        if: steps.host-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: host/target/release
+          key: macos-host-v1-${{ matrix.runtime }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.host-build-identity.outputs.fingerprint }}-${{ hashFiles('host/Cargo.toml', 'host/Cargo.lock', 'host/build.rs', 'host/src/**', 'proto/**') }}
+      - name: Package experimental release and checksum
         run: |
-          host/target/release/prlx-hostd --help | grep -F 'Usage: prlx-hostd'
-      - name: Package experimental preview
-        run: |
-          stage="$RUNNER_TEMP/parallax-macos-preview"
+          stage="$RUNNER_TEMP/parallax-macos-release"
           mkdir -p "$stage"
           cp host/target/release/prlx-hostd host/target/release/prlx-host-ui "$stage/"
-          cp README.md "$stage/README.md"
-          cat > "$stage/PREVIEW.txt" <<'EOF'
-          Experimental macOS preview; physical capture has not been validated.
-          Requires Homebrew FFmpeg 7 and its dependencies: brew install ffmpeg@7
-          Add the FFmpeg 7 bin directory to PATH before running the host:
-            export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
-          These binaries are not Developer ID signed or notarized. They are linked
-          to Homebrew libraries and are not a self-contained distribution.
-          EOF
-          otool -L "$stage/prlx-hostd" "$stage/prlx-host-ui" | tee "$stage/dependencies.txt"
-          tar -czf "host/target/parallax-macos-experimental-$(uname -m).tar.gz" -C "$stage" .
+          cp packaging/templates/parallax-wrapper-macos.sh "$stage/parallax"
+          cp packaging/usb.py "$stage/usb.py"
+          cp page/assets/img/logo.png "$stage/parallax-logo.png"
+          clang -O2 -o "$stage/parallax-app-launcher" packaging/macos-app-launcher.c
+          cp README.md LICENSE "$stage/"
+          mkdir "$stage/LICENSES"
+          cp LICENSES/Ubuntu-Font-Licence-1.0.txt LICENSES/NotoSansThai-OFL-1.1.txt "$stage/LICENSES/"
+          cargo metadata --locked --no-deps --format-version 1 --manifest-path host/Cargo.toml | \
+            python3 -c 'import json,os,sys; data=json.load(sys.stdin); pkg=next(p for p in data["packages"] if p["name"]=="host"); print(json.dumps({"version":pkg["version"],"deployed_at":os.environ.get("PARALLAX_DEPLOYED_AT") or None}))' > "$stage/version.json"
+          cat > "$stage/PREVIEW.txt" <<'NOTE'
+          Experimental macOS preview. The binaries are not Developer ID signed or notarized.
+          Physical capture requires Screen Recording permission for the launching process.
+          Intel binaries include shared FFmpeg/x264 runtime libraries and use GPLv3.
+          Their source archive is available alongside the Intel binary release.
+          Apple Silicon binaries require Homebrew ffmpeg@7 and openssl@3 in /opt/homebrew.
+          NOTE
+          if [[ "${{ matrix.runtime }}" == bundled ]]; then
+            export PARALLAX_INTEL_BUILD_DIR="$RUNNER_TEMP/parallax-intel-runtime"
+            bash packaging/package-macos-intel-runtime.sh "$stage"
+            sources="$PARALLAX_INTEL_BUILD_DIR/sources"
+            cp packaging/package-macos-intel-runtime.sh LICENSES/OpenSSL-APACHE-2.0.txt "$sources/"
+            "$(brew --prefix openssl@3)/bin/openssl" version -a > "$sources/openssl-build-info.txt"
+            brew info --json=v2 openssl@3 > "$sources/openssl-homebrew-metadata.json"
+            git archive --format=tar.gz --output="$sources/parallax-source.tar.gz" HEAD
+            tar -czf host/target/parallax-macos-intel-sources.tar.gz -C "$sources" .
+            (cd host/target && shasum -a 256 parallax-macos-intel-sources.tar.gz > parallax-macos-intel-sources.tar.gz.sha256)
+          else
+            otool -L "$stage/prlx-hostd" "$stage/prlx-host-ui" | tee "$stage/dependencies.txt"
+            grep -F '/opt/homebrew/opt/ffmpeg@7/' "$stage/dependencies.txt"
+            grep -F '/opt/homebrew/opt/openssl@3/' "$stage/dependencies.txt"
+          fi
+          archive="parallax-macos-experimental-${{ matrix.arch }}.tar.gz"
+          tar -czf "host/target/$archive" -C "$stage" .
+          (cd host/target && shasum -a 256 "$archive" > "$archive.sha256")
+      - name: Test fresh and repeat installation from local release fixture
+        run: |
+          bash packaging/tests/test-macos-launcher.sh
+          bash packaging/tests/test-macos-install.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: parallax-macos-experimental
-          path: host/target/parallax-macos-experimental-*.tar.gz
+          name: parallax-macos-experimental-${{ matrix.arch }}
+          path: |
+            host/target/parallax-macos-experimental-${{ matrix.arch }}.tar.gz
+            host/target/parallax-macos-experimental-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+      - name: Upload Intel runtime corresponding source
+        if: matrix.runtime == 'bundled'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parallax-macos-intel-sources
+          path: |
+            host/target/parallax-macos-intel-sources.tar.gz
+            host/target/parallax-macos-intel-sources.tar.gz.sha256
           if-no-files-found: error

@@ -1,0 +1,7 @@
+{
+  "native_version": "0.3.0",
+  "quest_apk": "parallax-quest.apk",
+  "linux_deb": "parallax-host_0.3.0_amd64.deb",
+  "macos_arm64_archive": "parallax-macos-experimental-arm64.tar.gz",
+  "macos_x86_64_archive": "parallax-macos-experimental-x86_64.tar.gz"
+}

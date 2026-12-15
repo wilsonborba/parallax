@@ -14,6 +14,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import com.parallax.receiver.BuildConfig
+import com.parallax.receiver.core.config.buildLabel
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -86,6 +88,7 @@ import com.parallax.receiver.core.config.DEFAULT_REMOTE_WIDTH
 import com.parallax.receiver.core.config.SCALE_MAX
 import com.parallax.receiver.core.config.SCALE_MIN
 import com.parallax.receiver.domain.model.MonitorPanelState
+import com.parallax.receiver.domain.model.MonitorMode
 import com.parallax.receiver.domain.model.StreamState
 import com.parallax.receiver.domain.model.UiState
 import com.parallax.receiver.domain.model.VideoDimensions
@@ -242,6 +245,16 @@ fun StreamScreen(
                             .padding(spacing.medium),
                         visible = statsEnabled && statusHandleVisible && !controlsVisible,
                     )
+                    if (statsEnabled && !controlsVisible) {
+                        uiState.receiverStats[windowStreamId]?.let { stats ->
+                            Text(
+                                text = "Stream $windowStreamId · first frame ${stats.firstFrameMs?.let { "${it}ms" } ?: "waiting"} · dropped ${stats.droppedPackets} · incomplete ${stats.incompleteFrames}",
+                                modifier = Modifier.align(Alignment.BottomStart).padding(spacing.medium),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                     CornerRevealArea(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -454,6 +467,9 @@ private fun ControlsPanel(
             if (showMonitorControls) {
                 MonitorControls(
                     monitorPanels = uiState.monitorPanels,
+                    monitorMode = uiState.monitorMode,
+                    availablePhysicalMonitors = uiState.availablePhysicalMonitors,
+                    primaryStreaming = uiState.streamState.status == StreamState.Status.Streaming,
                     onOpenMonitorWindow = onOpenMonitorWindow,
                     topologyBusy = uiState.topologyBusy,
                     onAddMonitorClicked = onAddMonitorClicked,
@@ -470,6 +486,11 @@ private fun ControlsPanel(
                 onScaleChanged = onScaleChanged,
             )
             DebugConsole(logs = uiState.debugLogs)
+            Text(
+                text = buildLabel(BuildConfig.VERSION_NAME, BuildConfig.DEPLOYED_AT),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
     if (showScanner && showMonitorControls) {
@@ -578,6 +599,9 @@ private fun FirstRunHint(
 @Composable
 private fun MonitorControls(
     monitorPanels: List<MonitorPanelState>,
+    monitorMode: MonitorMode,
+    availablePhysicalMonitors: Int,
+    primaryStreaming: Boolean,
     onOpenMonitorWindow: (Int) -> Unit,
     topologyBusy: Boolean,
     onAddMonitorClicked: () -> Unit,
@@ -587,7 +611,11 @@ private fun MonitorControls(
     onStopMonitorClicked: (String) -> Unit,
 ) {
     val spacing = MaterialTheme.spacing
-    val canAdd = monitorPanels.size < 2 && !topologyBusy
+    val canAdd = monitorPanels.size < 2 && !topologyBusy && when (monitorMode) {
+        MonitorMode.Physical -> primaryStreaming && availablePhysicalMonitors > 0
+        MonitorMode.Virtual -> true
+        MonitorMode.Unknown -> false
+    }
     Column(verticalArrangement = Arrangement.spacedBy(spacing.small)) {
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -602,18 +630,22 @@ private fun MonitorControls(
                 verticalArrangement = Arrangement.spacedBy(spacing.small),
             ) {
                 Text(
-                    text = "Virtual monitors",
+                    text = when (monitorMode) {
+                        MonitorMode.Physical -> "Physical monitors"
+                        MonitorMode.Virtual -> "Virtual monitors"
+                        MonitorMode.Unknown -> "Monitors"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "${monitorPanels.size}/3 active slots",
+                    text = "${monitorPanels.size}/2 extra windows",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(spacing.small)) {
                     FilledTonalButton(onClick = onAddMonitorClicked, enabled = canAdd) {
-                        Text("+1 monitor")
+                        Text(if (monitorMode == MonitorMode.Physical) "+1 physical monitor" else "+1 monitor")
                     }
                     OutlinedButton(onClick = onRefreshTopologyClicked, enabled = !topologyBusy) {
                         Text("Refresh")
@@ -628,7 +660,11 @@ private fun MonitorControls(
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
             ) {
                 Text(
-                    text = "No virtual monitors configured yet. Tap +1 monitor to add one.",
+                    text = when (monitorMode) {
+                        MonitorMode.Physical -> if (availablePhysicalMonitors > 0) "Connect the next available physical display with +1 physical monitor." else "No secondary physical display available. Extend the Mac desktop and refresh."
+                        MonitorMode.Virtual -> "No virtual monitors configured yet. Tap +1 monitor to add one."
+                        MonitorMode.Unknown -> "Connect to a host and refresh to see monitors."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
@@ -682,7 +718,7 @@ private fun MonitorControls(
                                 onClick = { onRemoveMonitorClicked(panel.displayId) },
                                 enabled = !topologyBusy,
                             ) {
-                                Text("Remove")
+                                Text(if (panel.isPhysical) "Detach" else "Remove")
                             }
                         }
                     }
@@ -702,7 +738,7 @@ private fun MonitorControls(
 private fun buildMonitorLine(panel: MonitorPanelState): String {
     val state = if (panel.running) "running" else "stopped"
     val base = "${panel.displayId} • ${panel.width}x${panel.height} @ ${panel.x},${panel.y} • $state"
-    if (!panel.running) return base
+    if (!panel.running) return panel.lastError?.let { "$base • $it" } ?: base
     val fps = String.format("%.2f", panel.fps)
     val bitrate = panel.bitrateKbps
     return "$base • ${fps}fps • ${bitrate}kbps"
@@ -757,7 +793,7 @@ private fun ConnectionSettings(
             }
         }
         Text(
-            text = "Step 2: Enter the PIN shown on the host.",
+            text = "Step 2: Scan the secure QR, or enter PIN/fingerprint shown on the host.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -767,7 +803,7 @@ private fun ConnectionSettings(
                 accessPinText = value
                 onAccessPinChanged(value)
             },
-            label = { Text("PIN / token") },
+            label = { Text("PIN/fingerprint") },
             singleLine = true,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth(),

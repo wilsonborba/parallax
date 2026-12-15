@@ -9,3 +9,6 @@ pub mod encode;
 pub mod net;
 pub mod presentation;
 pub mod stream;
+
+pub mod version;
+pub mod version_http;

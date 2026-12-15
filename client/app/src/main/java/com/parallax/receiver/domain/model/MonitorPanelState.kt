@@ -10,4 +10,6 @@ data class MonitorPanelState(
     val running: Boolean,
     val fps: Float = 0f,
     val bitrateKbps: Int = 0,
+    val lastError: String? = null,
+    val isPhysical: Boolean = false,
 )

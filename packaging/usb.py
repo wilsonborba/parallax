@@ -75,7 +75,7 @@ async def run():
             name = f"tcp:{device_port}"
             reverse("--no-rebind", name, f"tcp:{host_port}")
             resources.callback(reverse, "--remove", name, check=False)
-        print("USB ready. Select Use USB cable on the headset, enter the host PIN, and start streaming.", flush=True)
+        print("USB ready. Select Use USB cable on the headset, scan the host QR or enter PIN/fingerprint, and start streaming.", flush=True)
         print("Press Ctrl+C to disconnect.", flush=True)
         await asyncio.Future()
 

@@ -1,9 +1,7 @@
 //! H.264 encoding pipeline (Debian FFmpeg 7.x + ffmpeg-next 8.x compatible).
 //!
-//! Notes for your current stack (Debian FFmpeg 7.1.x, ffmpeg-next = "8"):
-//! - `ffmpeg_next::util::hwdevice` is not exposed in the safe wrapper API.
-//! - A proper VAAPI path requires lower-level FFI (AVHWDeviceContext / AVHWFramesContext).
-//! - For a two-week MVP, keep VAAPI as "not implemented" and ship software (`libx264`) first.
+//! Optional platform encoders use FFmpeg software input frames; VAAPI is not
+//! attempted because it requires correctly configured hardware frames.
 //!
 //! Output: **Annex B** (start-code delimited NAL units) via `packet.data()`.
 
@@ -13,7 +11,8 @@ use ffmpeg_next as ffmpeg;
 
 #[derive(Debug, Clone, Copy)]
 pub enum EncoderBackend {
-    Vaapi,
+    Nvenc,
+    VideoToolbox,
     Software,
 }
 
@@ -70,7 +69,8 @@ pub struct H264Config {
 
 pub struct H264Encoder {
     backend: EncoderBackend,
-    state: Option<EncoderState>,
+    prefer_hardware: bool,
+    state: Option<SoftwareEncoder>,
     pending: VecDeque<EncodedFrame>,
 }
 
@@ -82,12 +82,6 @@ impl std::fmt::Debug for H264Encoder {
             .field("pending_len", &self.pending.len())
             .finish()
     }
-}
-
-#[derive(Debug)]
-enum EncoderState {
-    Vaapi,
-    Software(SoftwareEncoder),
 }
 
 struct SoftwareEncoder {
@@ -111,13 +105,9 @@ impl std::fmt::Debug for SoftwareEncoder {
 pub fn init(config: H264Config) -> Result<H264Encoder, String> {
     ffmpeg::init().map_err(|e| format!("FFmpeg init failed: {e}"))?;
 
-    if config.prefer_vaapi {
-        // Keep the switch for later; MVP uses software.
-        println!("VAAPI requested but not implemented in this MVP build; using software.");
-    }
-
     Ok(H264Encoder {
         backend: EncoderBackend::Software,
+        prefer_hardware: config.prefer_vaapi,
         state: None,
         pending: VecDeque::new(),
     })
@@ -129,18 +119,97 @@ pub fn encode_frame(encoder: &mut H264Encoder, raw: &RawFrame) -> Result<Encoded
     }
 
     if encoder.state.is_none() {
-        encoder.state = Some(match encoder.backend {
-            EncoderBackend::Vaapi => EncoderState::Vaapi,
-            EncoderBackend::Software => EncoderState::Software(init_software_encoder(raw)?),
-        });
-    }
+        #[cfg(target_os = "linux")]
+        let candidate = Some(("h264_nvenc", EncoderBackend::Nvenc));
+        #[cfg(target_os = "macos")]
+        let candidate = Some(("h264_videotoolbox", EncoderBackend::VideoToolbox));
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let candidate: Option<(&str, EncoderBackend)> = None;
 
-    match encoder.state.as_mut().ok_or("Encoder state missing")? {
-        EncoderState::Vaapi => Err(
-            "VAAPI backend is not implemented for ffmpeg-next 8 in this MVP (software works)."
-                .to_string(),
-        ),
-        EncoderState::Software(sw) => encode_with_software(sw, raw, &mut encoder.pending),
+        if encoder.prefer_hardware {
+            if let Some((name, backend)) = candidate {
+                match init_encoder(raw, name) {
+                    Ok(mut state) => {
+                        match encode_with_software(&mut state, raw, &mut encoder.pending) {
+                            Ok(frame) if is_independent_annex_b(&frame.data) => {
+                                encoder.backend = backend;
+                                encoder.state = Some(state);
+                                crate::core::logging::info(
+                                    "encoder",
+                                    format!("Using H.264 encoder {name}"),
+                                );
+                                return Ok(frame);
+                            }
+                            Ok(_) => {
+                                encoder.pending.clear();
+                                crate::core::logging::warn(
+                                    "encoder",
+                                    format!(
+                                        "{name} did not produce an Annex B keyframe with SPS/PPS; falling back to libx264"
+                                    ),
+                                );
+                            }
+                            Err(error) => {
+                                encoder.pending.clear();
+                                crate::core::logging::warn(
+                                    "encoder",
+                                    format!(
+                                        "{name} could not produce a low-latency frame ({error}); falling back to libx264"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => crate::core::logging::warn(
+                        "encoder",
+                        format!("{name} unavailable ({error}); falling back to libx264"),
+                    ),
+                }
+            }
+        }
+        encoder.state = Some(init_encoder(raw, "libx264")?);
+        crate::core::logging::info("encoder", "Using H.264 encoder libx264");
+    }
+    encode_with_software(
+        encoder.state.as_mut().ok_or("Encoder state missing")?,
+        raw,
+        &mut encoder.pending,
+    )
+}
+
+// Require an independently decodable Annex B startup frame before selecting
+// a hardware backend. Some platform encoders return length-prefixed data or
+// keep parameter sets in codec extradata, which this wire protocol cannot use.
+fn is_independent_annex_b(data: &[u8]) -> bool {
+    let mut sps = false;
+    let mut pps = false;
+    let mut idr = false;
+    for i in 0..data.len().saturating_sub(3) {
+        if data[i..].starts_with(&[0, 0, 1]) {
+            match data[i + 3] & 0x1f {
+                7 => sps = true,
+                8 => pps = true,
+                5 => idr = true,
+                _ => {}
+            }
+        }
+    }
+    sps && pps && idr
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::is_independent_annex_b;
+
+    #[test]
+    fn hardware_startup_requires_annex_b_parameter_sets_and_idr() {
+        assert!(is_independent_annex_b(&[
+            0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 1, 0x65
+        ]));
+        assert!(!is_independent_annex_b(&[0, 0, 0, 1, 0x67, 0, 0, 1, 0x65]));
+        assert!(!is_independent_annex_b(&[
+            0, 0, 0, 4, 0x67, 0, 0, 0, 4, 0x68, 0, 0, 0, 4, 0x65
+        ]));
     }
 }
 
@@ -150,9 +219,9 @@ impl H264Encoder {
     }
 }
 
-fn init_software_encoder(raw: &RawFrame) -> Result<SoftwareEncoder, String> {
-    let codec = ffmpeg::codec::encoder::find_by_name("libx264")
-        .ok_or("FFmpeg does not expose libx264 (is it built with --enable-libx264?)")?;
+fn init_encoder(raw: &RawFrame, name: &str) -> Result<SoftwareEncoder, String> {
+    let codec = ffmpeg::codec::encoder::find_by_name(name)
+        .ok_or_else(|| format!("FFmpeg does not expose {name}"))?;
 
     // Create a codec context bound to this codec, then turn it into a video encoder context.
     let ctx = ffmpeg::codec::context::Context::new_with_codec(codec);
@@ -186,15 +255,27 @@ fn init_software_encoder(raw: &RawFrame) -> Result<SoftwareEncoder, String> {
 
     // Open encoder with x264 options. Force AnnexB and low latency-ish behavior.
     let mut opts = ffmpeg::Dictionary::new();
-    opts.set("preset", "veryfast");
-    opts.set("tune", "zerolatency");
-    opts.set("profile", "baseline");
-    // Keep bytestream explicit
-    opts.set("x264-params", "annexb=1:repeat-headers=1");
+    if name == "libx264" {
+        opts.set("preset", "veryfast");
+        opts.set("tune", "zerolatency");
+        opts.set("profile", "baseline");
+        opts.set("x264-params", "annexb=1:repeat-headers=1");
+    } else if name == "h264_nvenc" {
+        opts.set("preset", "p1");
+        opts.set("tune", "ll");
+        opts.set("profile", "baseline");
+        opts.set("zerolatency", "1");
+        opts.set("delay", "0");
+        opts.set("rc-lookahead", "0");
+    } else if name == "h264_videotoolbox" {
+        opts.set("realtime", "1");
+        opts.set("allow_sw", "0");
+        opts.set("profile", "baseline");
+    }
 
     let opened = v
         .open_as_with(codec, opts)
-        .map_err(|e| format!("open_as_with(libx264) failed: {e}"))?;
+        .map_err(|e| format!("open_as_with({name}) failed: {e}"))?;
 
     let input_format = match raw.format {
         RawPixelFormat::Bgra => ffmpeg::format::Pixel::BGRA,

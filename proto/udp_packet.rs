@@ -3,7 +3,7 @@
 /// All multi-byte fields are serialized in big-endian (network byte order).
 
 pub const MAGIC: u32 = 0x5052_4c58; // "PRLX"
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const HEADER_SIZE_BYTES: usize = 24;
 
 pub const FLAG_KEYFRAME: u16 = 1 << 0;
@@ -16,7 +16,7 @@ pub const PAYLOAD_AUDIO: u8 = 0x02;
 pub const PAYLOAD_CONTROL: u8 = 0x03;
 
 pub const MTU_BYTES: usize = 1200;
-pub const MAX_PAYLOAD_SIZE: usize = MTU_BYTES - HEADER_SIZE_BYTES;
+pub const MAX_PAYLOAD_SIZE: usize = MTU_BYTES - HEADER_SIZE_BYTES - 8 - 16;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default)]

@@ -2,11 +2,18 @@ package com.parallax.receiver.core.control
 
 import com.parallax.receiver.core.logging.Logger
 import com.parallax.receiver.core.logging.LoggerProvider
+import com.parallax.receiver.core.streaming.VideoSecurity
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509TrustManager
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -16,7 +23,7 @@ class ControlClient(
     private val pairingToken: String,
     private val logger: Logger = LoggerProvider.logger,
     private val connectTimeoutMillis: Int = DEFAULT_TIMEOUT_MS,
-    private val readTimeoutMillis: Int = DEFAULT_TIMEOUT_MS,
+    private val readTimeoutMillis: Int = 15_000,
 ) {
     data class DisplayInfo(
         val id: String,
@@ -54,19 +61,52 @@ class ControlClient(
         val height: Int,
         val fps: Float,
         val bitrateKbps: Int,
+        val lastError: String? = null,
     )
 
     fun openSession(host: String, port: Int, streamPort: Int? = null): ControlSession {
-        val socket = Socket()
-        socket.tcpNoDelay = true
-        socket.soTimeout = readTimeoutMillis
-        socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
+        val separator = pairingToken.lastIndexOf('/')
+        require(separator > 0) { "Enter the host PIN and fingerprint as PIN/fingerprint, or scan its secure QR code." }
+        val token = pairingToken.substring(0, separator)
+        val fingerprint = pairingToken.substring(separator + 1).replace(":", "").trim().lowercase()
+        require(fingerprint.length in 16..64 && fingerprint.length % 2 == 0 && fingerprint.all { it in '0'..'9' || it in 'a'..'f' }) {
+            "Enter at least the 16 hexadecimal fingerprint characters shown on the host."
+        }
+        val expected = fingerprint.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val trustManager = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
+                throw CertificateException("Client certificates are not accepted")
+            }
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+                if (chain.size != 1) throw CertificateException("Unexpected host certificate chain")
+                val digest = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+                if (!MessageDigest.isEqual(expected, digest.copyOf(expected.size))) {
+                    throw CertificateException("Host fingerprint mismatch; verify the host or scan its QR again")
+                }
+            }
+        }
+        val context = SSLContext.getInstance("TLS")
+        context.init(null, arrayOf(trustManager), null)
+        val raw = Socket()
+        raw.tcpNoDelay = true
+        raw.soTimeout = readTimeoutMillis
+        raw.connect(InetSocketAddress(host, port), connectTimeoutMillis)
+        val socket = try {
+            (context.socketFactory.createSocket(raw, host, port, true) as SSLSocket).apply {
+                enabledProtocols = supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
+                startHandshake()
+            }
+        } catch (e: Exception) {
+            raw.close()
+            throw IllegalStateException("Secure connection failed. Verify the host fingerprint and update incompatible peers.", e)
+        }
         logger.info(
             TAG,
             "Control socket connected",
             mapOf("host" to host, "port" to port, "streamPort" to streamPort),
         )
-        val session = ControlSession(socket, pairingToken, streamPort, logger)
+        val session = ControlSession(socket, token, streamPort, logger)
         return try {
             session.performHandshake()
             session
@@ -81,6 +121,8 @@ class ControlClient(
         }
     }
 
+    class ControlOperationException(message: String) : IllegalStateException(message)
+
     class ControlSession(
         private val socket: Socket,
         private val pairingToken: String,
@@ -89,7 +131,10 @@ class ControlClient(
     ) {
         private val input: InputStream = socket.getInputStream()
         private val output: OutputStream = socket.getOutputStream()
+        lateinit var videoSecurity: VideoSecurity
+            private set
 
+        @Synchronized
         fun startStream(streamId: Int = 1) {
             writeFrame(MessageType.StartStream, "stream_id=$streamId".toByteArray())
             val response = readFrame()
@@ -100,16 +145,18 @@ class ControlClient(
             }
         }
 
+        @Synchronized
         fun stopStream(streamId: Int = 1) {
             writeFrame(MessageType.StopStream, "stream_id=$streamId".toByteArray())
             val response = readFrame()
             when (response.messageType) {
                 MessageType.StreamStopped -> Unit
-                MessageType.Error -> throw IllegalStateException(response.payload.decodeToString())
+                MessageType.Error -> throw ControlOperationException(response.payload.decodeToString())
                 else -> throw IllegalStateException("Unexpected response to stop stream: ${response.messageType}")
             }
         }
 
+        @Synchronized
         fun listDisplays(): DisplaysSnapshot {
             writeFrame(MessageType.ListDisplays, ByteArray(0))
             val response = readFrame()
@@ -120,6 +167,7 @@ class ControlClient(
             }
         }
 
+        @Synchronized
         fun addVirtualDisplay(id: String, width: Int, height: Int, x: Int, y: Int) {
             val payload = "$id,$width,$height,$x,$y".toByteArray()
             writeFrame(MessageType.AddVirtualDisplay, payload)
@@ -131,6 +179,7 @@ class ControlClient(
             }
         }
 
+        @Synchronized
         fun removeVirtualDisplay(id: String) {
             writeFrame(MessageType.RemoveVirtualDisplay, id.toByteArray())
             val response = readFrame()
@@ -141,6 +190,7 @@ class ControlClient(
             }
         }
 
+        @Synchronized
         fun listStreams(): List<StreamInfo> {
             writeFrame(MessageType.ListStreams, ByteArray(0))
             val response = readFrame()
@@ -151,6 +201,7 @@ class ControlClient(
             }
         }
 
+        @Synchronized
         fun setStreamConfig(
             streamId: Int,
             displayId: String? = null,
@@ -172,6 +223,7 @@ class ControlClient(
             }
         }
 
+        @Synchronized
         fun sendClientLog(level: String, message: String) {
             val safeLevel = level.uppercase().ifBlank { "INFO" }
             val safeMessage = message.replace('\n', ' ').take(MAX_CLIENT_LOG_CHARS)
@@ -185,21 +237,29 @@ class ControlClient(
             }
         }
 
+        @Synchronized
+        fun ping() {
+            writeFrame(MessageType.Ping, ByteArray(0))
+            val response = readFrame()
+            check(response.messageType == MessageType.Pong) { "Unexpected response to control heartbeat" }
+        }
+
+        // Closing from another thread must interrupt a blocked read immediately.
         fun close() {
             socket.close()
         }
 
         internal fun performHandshake() {
             logger.info(TAG, "Control handshake start", mapOf("streamPort" to streamPort))
-            writeFrame(MessageType.Hello, ByteArray(0))
+            writeFrame(MessageType.Hello, "secure=2".toByteArray())
             val helloAck = readFrame()
-            if (helloAck.messageType != MessageType.HelloAck) {
+            if (helloAck.messageType != MessageType.HelloAck || !helloAck.payload.contentEquals("secure=2".toByteArray())) {
                 logger.error(
                     TAG,
                     "Unexpected hello ack",
                     mapOf("messageType" to helloAck.messageType.name),
                 )
-                throw IllegalStateException("Expected hello ack, got ${helloAck.messageType}")
+                throw IllegalStateException("Incompatible host: secure protocol 2 is required; update both peers.")
             }
 
             val pairingPayload = if (streamPort == null) {
@@ -218,7 +278,11 @@ class ControlClient(
                     writeFrame(MessageType.AuthResponse, hmac)
                     val authResponse = readFrame()
                     when (authResponse.messageType) {
-                        MessageType.PairAccept -> logger.info(TAG, "Pairing accepted")
+                        MessageType.PairAccept -> {
+                            require(authResponse.payload.size == 32) { "Incompatible host: secure video key missing" }
+                            videoSecurity = VideoSecurity(authResponse.payload)
+                            logger.info(TAG, "Pairing accepted")
+                        }
                         MessageType.PairReject -> throw IllegalStateException("Pairing rejected")
                         MessageType.Error -> throw IllegalStateException(authResponse.payload.decodeToString())
                         else -> throw IllegalStateException("Unexpected auth response: ${authResponse.messageType}")
@@ -351,6 +415,7 @@ class ControlClient(
                         height = parts.getOrNull(7)?.toIntOrNull() ?: 0,
                         fps = parts.getOrNull(8)?.toFloatOrNull() ?: 0f,
                         bitrateKbps = parts.getOrNull(9)?.toIntOrNull() ?: 0,
+                        lastError = parts.getOrNull(10)?.takeIf { it.isNotBlank() },
                     ),
                 )
             }

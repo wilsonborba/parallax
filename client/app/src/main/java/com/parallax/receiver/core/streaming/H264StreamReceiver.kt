@@ -8,6 +8,7 @@ import com.parallax.receiver.core.config.DEFAULT_REMOTE_WIDTH
 import com.parallax.receiver.core.logging.Logger
 import com.parallax.receiver.core.logging.LoggerProvider
 import com.parallax.receiver.domain.model.VideoDimensions
+import com.parallax.receiver.domain.model.ReceiverStats
 import java.io.Closeable
 import java.io.DataInputStream
 import java.net.InetSocketAddress
@@ -16,11 +17,15 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.LinkedHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -47,6 +52,9 @@ class H264StreamReceiver(
         width: Int = defaultWidth,
         height: Int = defaultHeight,
         cable: Boolean = false,
+        security: VideoSecurity,
+        onFirstFrame: () -> Unit = {},
+        onStats: (ReceiverStats) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
         logger.info(
@@ -59,12 +67,14 @@ class H264StreamReceiver(
             val buffer = ByteArray(MAX_PACKET_SIZE)
             val packet = DatagramPacket(buffer, buffer.size)
             var mediaCodec: MediaCodec? = null
-            val bufferInfo = MediaCodec.BufferInfo()
+            val startedNs = System.nanoTime()
+            val progress = DecodeProgress(startedNs)
+            val failed = AtomicBoolean(false)
+            var outputJob: Job? = null
+            var watchdog: Job? = null
             var packetCount = 0
-            var frameCount = 0
             var lastLogMs = System.currentTimeMillis()
             var loggedFirstPacket = false
-            var loggedFirstFrame = false
             var pendingConfig: ByteArray? = null
             var configSent = false
             var pendingFrame: FramePayload? = null
@@ -89,6 +99,16 @@ class H264StreamReceiver(
                     requireNotNull(udp).bind(InetSocketAddress(port))
                     null
                 }
+                watchdog = launch {
+                    while (isActive) {
+                        delay(1000)
+                        if (progress.stalled(System.nanoTime(), 15_000) && failed.compareAndSet(false, true)) {
+                            onFailure(if (progress.firstFrameMs == null) "Timed out waiting for the first video frame" else "Video decoder stalled")
+                            input.close()
+                            break
+                        }
+                    }
+                }
                 while (isActive) {
                     if (pendingFrame == null) {
                         val length = if (wire != null) {
@@ -106,7 +126,12 @@ class H264StreamReceiver(
                             loggedFirstPacket = true
                         }
                         packetCount += 1
-                        val framePayload = frameAssembler.onPacket(buffer, length, streamId) ?: continue
+                        val plaintext = security.open(buffer, length, streamId)
+                        if (plaintext == null) {
+                            frameAssembler.rejectPacket()
+                            continue
+                        }
+                        val framePayload = frameAssembler.onPacket(plaintext, plaintext.size, streamId) ?: continue
                         if ((framePayload.flags and FLAG_DISCONTINUITY) != 0) {
                             pendingConfig = null
                             configSent = false
@@ -133,6 +158,31 @@ class H264StreamReceiver(
                         val format = MediaFormat.createVideoFormat(MIME_TYPE, resolvedWidth, resolvedHeight)
                         decoder.configure(format, surface, null, 0)
                         decoder.start()
+                        outputJob = launch {
+                            val info = MediaCodec.BufferInfo()
+                            try {
+                                while (isActive) {
+                                    val index = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
+                                    if (index >= 0) {
+                                        val isVideoFrame = info.size > 0 &&
+                                            (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+                                        decoder.releaseOutputBuffer(index, isVideoFrame)
+                                        if (!isVideoFrame) continue
+                                        val now = System.nanoTime()
+                                        if (progress.rendered(now)) {
+                                            logger.info(TAG, "First frame decoded", mapOf("streamId" to streamId, "firstFrameMs" to progress.firstFrameMs))
+                                            onStats(ReceiverStats(firstFrameMs = progress.firstFrameMs))
+                                            onFirstFrame()
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                if (isActive && failed.compareAndSet(false, true)) {
+                                    onFailure(e.message ?: "Video decoder failed")
+                                    input.close()
+                                }
+                            }
+                        }
                         logger.info(
                             TAG,
                             "Decoder initialized",
@@ -173,32 +223,22 @@ class H264StreamReceiver(
                             }
                         }
                     }
-                    if (decoder != null) {
-                        var outputIndex = decoder.dequeueOutputBuffer(bufferInfo, OUTPUT_TIMEOUT_US)
-                        while (outputIndex >= 0) {
-                            decoder.releaseOutputBuffer(outputIndex, true)
-                            frameCount += 1
-                            if (!loggedFirstFrame) {
-                                logger.info(TAG, "First frame decoded", emptyMap())
-                                loggedFirstFrame = true
-                            }
-                            outputIndex = decoder.dequeueOutputBuffer(bufferInfo, OUTPUT_TIMEOUT_US)
-                        }
-                    }
                     val nowMs = System.currentTimeMillis()
                     if (nowMs - lastLogMs >= PACKET_LOG_INTERVAL_MS) {
                         logger.debug(
                             TAG,
                             "Stream stats",
-                            mapOf("packets" to packetCount, "frames" to frameCount),
+                            mapOf("streamId" to streamId, "packets" to packetCount,
+                                "droppedPackets" to frameAssembler.droppedPackets,
+                                "incompleteFrames" to frameAssembler.incompleteFrames),
                         )
                         packetCount = 0
-                        frameCount = 0
+                        onStats(ReceiverStats(progress.firstFrameMs, frameAssembler.droppedPackets, frameAssembler.incompleteFrames))
                         lastLogMs = nowMs
                     }
                 }
             } catch (e: Exception) {
-                if (isActive) {
+                if (isActive && failed.compareAndSet(false, true)) {
                     onFailure(e.message ?: "Video connection lost")
                     logger.error(
                         TAG,
@@ -207,6 +247,13 @@ class H264StreamReceiver(
                     )
                 }
             } finally {
+                withContext(NonCancellable) {
+                    watchdog?.cancelAndJoin()
+                    outputJob?.cancelAndJoin()
+                }
+                frameAssembler.finish()
+                onStats(ReceiverStats(progress.firstFrameMs, frameAssembler.droppedPackets, frameAssembler.incompleteFrames))
+                logger.info(TAG, "Receiver stopped", mapOf("streamId" to streamId, "droppedPackets" to frameAssembler.droppedPackets, "incompleteFrames" to frameAssembler.incompleteFrames))
                 runCatching { mediaCodec?.stop() }
                 mediaCodec?.release()
                 ownedInput?.close()
@@ -233,12 +280,10 @@ class H264StreamReceiver(
         private const val MIME_TYPE = "video/avc"
         private const val MAX_PACKET_SIZE = 65_507
         private const val TIMEOUT_US = 10_000L
-        private const val OUTPUT_TIMEOUT_US = 0L
         private const val PACKET_LOG_INTERVAL_MS = 1_000L
         private const val MAGIC = "PRLX"
         private const val HEADER_LENGTH = 24
-        private const val VERSION = 1
-        private const val MAX_IN_FLIGHT_FRAMES = 60
+        private const val VERSION = 2
         private const val PAYLOAD_TYPE_VIDEO = 0x01
         private const val FLAG_KEYFRAME = 1 shl 0
         private const val FLAG_CONFIG = 1 shl 1
@@ -264,19 +309,21 @@ class H264StreamReceiver(
     )
 
     private inner class FrameAssembler(private val logger: Logger) {
-        private val frames = object : LinkedHashMap<Long, FrameAssembly>(MAX_IN_FLIGHT_FRAMES, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, FrameAssembly>?): Boolean {
-                return size > MAX_IN_FLIGHT_FRAMES
-            }
-        }
+        private val frames = BoundedFrameAssembler()
+        val droppedPackets: Long get() = frames.droppedPackets
+        val incompleteFrames: Long get() = frames.incompleteFrames
+        fun finish() = frames.finish()
+        fun rejectPacket() = frames.rejectPacket()
 
         fun onPacket(bytes: ByteArray, length: Int, expectedStreamId: Long): FramePayload? {
             if (length < HEADER_LENGTH) {
+                frames.rejectPacket()
                 logger.warn(TAG, "Dropping packet: too small", mapOf("length" to length))
                 return null
             }
-            val header = parseHeader(bytes) ?: return null
+            val header = parseHeader(bytes) ?: run { frames.rejectPacket(); return null }
             if (header.payloadType != PAYLOAD_TYPE_VIDEO) {
+                frames.rejectPacket()
                 logger.warn(
                     TAG,
                     "Dropping packet: unexpected payload type",
@@ -285,6 +332,7 @@ class H264StreamReceiver(
                 return null
             }
             if (header.streamId != expectedStreamId) {
+                frames.rejectPacket()
                 logger.warn(
                     TAG,
                     "Dropping packet: unexpected stream id",
@@ -293,6 +341,7 @@ class H264StreamReceiver(
                 return null
             }
             if (header.payloadLength <= 0 || header.payloadLength > length - HEADER_LENGTH) {
+                frames.rejectPacket()
                 logger.warn(
                     TAG,
                     "Dropping packet: invalid payload length",
@@ -301,28 +350,12 @@ class H264StreamReceiver(
                 return null
             }
             val payload = bytes.copyOfRange(HEADER_LENGTH, HEADER_LENGTH + header.payloadLength)
-            val assembly = frames.getOrPut(header.frameId) { FrameAssembly(header.packetCount) }
-            if (header.packetId >= assembly.packetCount) {
-                logger.warn(
-                    TAG,
-                    "Dropping packet: packetId out of range",
-                    mapOf("packetId" to header.packetId, "packetCount" to assembly.packetCount),
-                )
-                return null
-            }
-            assembly.flags = assembly.flags or header.flags
-            assembly.packets[header.packetId] = payload
-            if (assembly.isComplete()) {
-                frames.remove(header.frameId)
-                val data = assembly.assemble()
-                val configData = if (assembly.hasFlag(FLAG_CONFIG)) {
-                    extractConfigNalUnits(data)
-                } else {
-                    null
-                }
-                return FramePayload(data, assembly.flags, configData)
-            }
-            return null
+            val assembled = frames.add(header.frameId, header.packetId, header.packetCount, header.flags, payload)
+                ?: return null
+            val configData = if ((assembled.flags and FLAG_CONFIG) != 0) {
+                extractConfigNalUnits(assembled.bytes)
+            } else null
+            return FramePayload(assembled.bytes, assembled.flags, configData)
         }
 
         private fun parseHeader(bytes: ByteArray): PacketHeader? {
@@ -559,27 +592,6 @@ class H264StreamReceiver(
             } else {
                 (value + 1) / 2
             }
-        }
-    }
-
-    private class FrameAssembly(val packetCount: Int) {
-        val packets: Array<ByteArray?> = arrayOfNulls(packetCount)
-        var flags: Int = 0
-
-        fun isComplete(): Boolean = packets.all { it != null }
-        fun hasFlag(flag: Int): Boolean = (flags and flag) != 0
-
-        fun assemble(): ByteArray {
-            val totalSize = packets.sumOf { it?.size ?: 0 }
-            val output = ByteArray(totalSize)
-            var offset = 0
-            for (packet in packets) {
-                if (packet != null) {
-                    System.arraycopy(packet, 0, output, offset, packet.size)
-                    offset += packet.size
-                }
-            }
-            return output
         }
     }
 

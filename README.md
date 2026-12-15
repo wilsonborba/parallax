@@ -8,7 +8,7 @@ channel.
 ## Why Parallax
 
 - **Low-latency streaming:** UDP transport with a minimal framing protocol for fast reassembly.
-- **Secure pairing:** A TCP control channel with a pairing token workflow.
+- **Secure pairing:** Fingerprint-pinned TLS control and authenticated encrypted video.
 - **Cross-device clients:** Current client work targets Android, with QR-based pairing.
 
 ## Architecture overview
@@ -35,13 +35,13 @@ channel.
 - `proto/`: UDP packet format and wire protocol documentation.
 - `packaging/`: Systemd service unit(s) for the host daemon.
 
-## Debian install options (3 alternatives)
+## Install the host
 
 ### Download or install
 
-Open [Downloads](https://parallax.asodya.com/v1/download) for the signed Android/Quest APK and Debian 13 x86-64 host package.
+Open [Downloads](https://parallax.asodya.com/v1/download) for the Android/Quest APK, Debian 13 host package, and experimental macOS host archives.
 
-On Debian or Ubuntu, run this command as your desktop user:
+On Debian, Ubuntu, or macOS, run this command as your desktop user:
 
 ```bash
 curl -fsSL https://parallax.asodya.com/install.sh | bash
@@ -56,42 +56,55 @@ Pass `--mode source` to build the package locally, or `--mode cargo` for a user-
 
 ### Wired Quest connection
 
-1. On Linux, install `adb` (Android SDK Platform Tools) and open Parallax Host.
+1. On Linux or macOS, install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and open Parallax Host. macOS also requires Python 3; USB support there is experimental.
 2. Enable developer mode and USB debugging on the headset. Connect a USB data cable and authorize the host.
 3. Run `parallax usb` on the host. Keep the command open during the session.
-4. In the receiver's connection settings, select **Use USB cable**, enter the host PIN, and start the stream.
+4. In the receiver's connection settings, select **Use USB cable**, scan the host QR or enter `PIN/fingerprint` using the 16-character fingerprint displayed on the host, and start the stream.
 5. To return to Wi-Fi, stop the stream, exit the cable command with Ctrl+C, and scan the host QR code.
 
 Control uses a reverse TCP tunnel. Each monitor has its own loopback video relay.
 For a second window, select **Add monitor** in the receiver. The Linux X11 driver must support RandR monitors
 and a framebuffer wide enough for the additional desktop. Use **Open monitor window** to reopen a running monitor.
 
-### Experimental macOS host from source
+### Experimental macOS host
 
-On a Mac with Xcode Command Line Tools and Rust, install Homebrew FFmpeg 7 and pkg-config.
-The locked Rust bindings do not support FFmpeg 9. Grant Screen Recording permission to the
-process launching the host. List screen inputs and use the screen name or its video index:
+The same installer works on Apple Silicon and Intel Macs:
 
 ```bash
-brew install ffmpeg@7 pkg-config
-export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
-export PKG_CONFIG_PATH="$(brew --prefix ffmpeg@7)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-ffmpeg -f avfoundation -list_devices true -i ""
-cargo run --locked --release --manifest-path host/Cargo.toml --bin prlx-hostd -- --display "Capture screen 0"
+curl -fsSL https://parallax.asodya.com/install.sh | bash
 ```
 
-The macOS backend captures one existing display at 1280×720. Virtual monitor creation requires Linux/X11.
-An experimental CI preview archive contains the host daemon and UI. It requires Homebrew FFmpeg 7
-and its dependencies on the matching Mac architecture; install it and set `PATH` as shown above.
-After downloading the archive, unpack it and run the UI:
+It selects the matching release archive, verifies its SHA-256 checksum, and installs the
+host UI and daemon under `~/Library/Application Support/Parallax`, adds **Parallax Host**
+to `~/Applications` for Finder, and installs a launcher at `~/.local/bin/parallax`. Add `~/.local/bin` to your shell `PATH`, or run the launcher by
+its full path. Re-running the command updates the user-local installation.
 
 ```bash
-mkdir parallax-macos-preview
-tar -xzf parallax-macos-experimental-$(uname -m).tar.gz -C parallax-macos-preview
-./parallax-macos-preview/prlx-host-ui
+parallax                 # open the host UI
+parallax host --help     # daemon options
+parallax usb             # USB cable bridge (requires adb and Python 3)
+parallax doctor          # verify binaries and runtime dependencies
+parallax version         # installed release metadata
 ```
 
-The preview is not Developer ID signed or notarized, and physical capture validation is pending.
+Apple Silicon requires [Homebrew](https://brew.sh/) at `/opt/homebrew` with `ffmpeg@7`
+and `openssl@3`. If FFmpeg 7 is missing, the installer uses the existing Homebrew to
+install it; if Homebrew or OpenSSL is missing, it explains how to install the prerequisite.
+The Intel archive includes its own FFmpeg/x264 runtime and does not require Homebrew or
+MacPorts. It includes GPL license notices; the corresponding sources and build recipe
+are provided in the release's `parallax-macos-intel-sources.tar.gz` archive. The installer
+does not install a package manager.
+
+Grant **Screen Recording** permission in macOS System Settings to Terminal or the
+process launching the host. The macOS backend captures each selected active physical display at 1280×720;
+extended displays are distinct, while mirrored displays share a source. Virtual monitor
+creation remains a separate Linux/X11 feature. The macOS preview is experimental and is
+not Developer ID signed or notarized. Physical capture must still be validated on the
+specific Mac.
+
+For a source build, use FFmpeg 7 and OpenSSL 3 development libraries and pkg-config,
+or the Intel release's source archive and build recipe. The locked Rust bindings do not
+support FFmpeg 9.
 
 ## Build a `.deb` package (Debian)
 
@@ -104,13 +117,13 @@ From the repo root:
 This creates a package in `dist/`, for example:
 
 ```bash
-dist/parallax-host_0.2.0_amd64.deb
+dist/parallax-host_0.3.0_amd64.deb
 ```
 
 Install it with:
 
 ```bash
-sudo apt install ./dist/parallax-host_0.2.0_amd64.deb
+sudo apt install ./dist/parallax-host_0.3.0_amd64.deb
 ```
 
 If dependencies are already installed, you can skip `apt` in the build step:
@@ -185,7 +198,7 @@ code from the host UI to connect.
 - `--target <ADDR>`: UDP target address for the client (default `127.0.0.1:5000`).
 - `--control-bind <ADDR>`: TCP control bind address (default `0.0.0.0:0`).
 - `--pairing-token <KEY>`: Token required for control sessions (default `auto`).
-- `--prefer-vaapi` / `--software`: Choose hardware vs. software H.264 encoding.
+- `--prefer-hardware` / `--software`: Prefer a supported hardware H.264 encoder or force libx264. Hardware initialization falls back to libx264 if unavailable; the chosen encoder appears in host logs. On Linux, NVENC is supported; on macOS, VideoToolbox is attempted. The older `--prefer-vaapi` option remains an alias, but VAAPI hardware-frame encoding is not implemented.
 
 ## Systemd user unit
 
@@ -216,3 +229,19 @@ journalctl --user -u prlx-hostd.service
 ## License
 
 This project is licensed under the terms of the MIT license. See [`LICENSE`](LICENSE).
+
+### Secure transport compatibility
+
+Update the host and headset together: older plaintext versions and old QR codes cannot connect to the secure protocol. Scan the current host QR, or enter the displayed PIN and 16-character certificate fingerprint as `PIN/fingerprint` for manual and USB connections. Verify the fingerprint directly on the host. A daemon restart creates a new identity, so scan or enter the new fingerprint again.
+
+
+Website releases are built with a single deployment timestamp shared by the footer
+and `version.json` (the version and build number come from `page/pubspec.yaml`):
+
+```sh
+export PARALLAX_DEPLOYED_AT="$(TZ=Asia/Bangkok date +%Y-%m-%dT%H:%M:%S%:z)"
+python3 page/scripts/build_release.py
+```
+
+Use the same `PARALLAX_DEPLOYED_AT` for Android and host release builds. Android
+release builds require this value; development builds display “Development”.

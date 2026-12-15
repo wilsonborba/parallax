@@ -70,7 +70,7 @@ impl CliConfig {
                 "--pairing-token" => {
                     pairing_token = args.next().ok_or("--pairing-token requires a value")?;
                 }
-                "--prefer-vaapi" => {
+                "--prefer-hardware" | "--prefer-vaapi" => {
                     prefer_vaapi = true;
                 }
                 "--software" => {
@@ -184,7 +184,8 @@ impl CliConfig {
             "  --target <ADDR>       UDP target address (default 127.0.0.1:5000)",
             "  --control-bind <ADDR> TCP control bind address (default 0.0.0.0:0)",
             "  --pairing-token <KEY> Pairing token for control sessions (default auto)",
-            "  --prefer-vaapi        Prefer VAAPI H.264 encoder (default)",
+            "  --prefer-hardware     Prefer supported hardware H.264 (default; falls back to software)",
+            "  --prefer-vaapi        Legacy alias for --prefer-hardware (VAAPI is not implemented)",
             "  --software            Force software H.264 encoder",
             "",
             "Display management:",

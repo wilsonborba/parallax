@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.3.0 - 2026-12-15
+
+### Bug Fixes
+
+- Close failed streams and confirm rendered video output
+- Clarify Mac runtime requirements on Downloads
+- Map active displays to capture selectors
+- Roll back interrupted macOS upgrades
+- Preserve permissions during upgrades
+- Omit unused FFmpeg postprocessing library
+- Test pipe-only media runtime and cache builds
+- Use blocking accepted sockets on macOS
+- Sign and verify the Finder app bundle
+
+### Features
+
+- Authenticate sessions, pace capture and report decoder health
+- Use one navigation bar and native scrolling for product pages
+- Add a localized Ubuntu Sans desktop dashboard
+- Install the Rust host on Intel and Apple Silicon Macs
+- Feature Linux and Mac streaming to Meta Quest
+- Bundle the Intel runtime and install a Finder app
+- Stream secondary macOS displays
+
+### Tests
+
+- Verify platform selection and repeat installation
+- Isolate the Debian package fixture
+- Cover bundled Intel runtime
+- Tolerate deadline peer closure on macOS
+
 ## v0.2.1 - 2026-12-15
 
 ### Bug Fixes

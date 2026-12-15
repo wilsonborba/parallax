@@ -6,9 +6,7 @@ enough metadata for reassembly, loss detection, and codec configuration updates.
 
 ## Overview
 
-Each UDP datagram begins with a fixed-size header followed by an opaque payload. The
-payload contains the encoded media bytes (or control/config bytes) and is treated as
-binary data.
+Every Wi-Fi UDP datagram and USB-forwarded video packet uses authenticated encryption. A 24-byte header is followed by an 8-byte sequence number, ciphertext, and a 16-byte AES-256-GCM tag. The control session delivers a fresh random key over pinned TLS.
 
 ```
 0                   1                   2                   3
@@ -22,8 +20,11 @@ binary data.
 +-------------------------------+---------------+---------------+
 |   Packet ID   | Packet Count  | Payload Type  |   Reserved    |
 +-------------------------------+---------------+---------------+
-|          Payload Length       |      Payload Bytes ...        |
-+-------------------------------+--------------------------------+
+|          Payload Length       |
++-------------------------------+
+|                  Sequence number (8 bytes)                    |
++---------------------------------------------------------------+
+|                 Ciphertext ... | GCM tag (16 bytes)           |
 ```
 
 All multi-byte fields are **big-endian** (network byte order). The header is fixed at
@@ -34,7 +35,7 @@ All multi-byte fields are **big-endian** (network byte order). The header is fix
 | Field | Size | Description |
 | --- | --- | --- |
 | Magic | 4 bytes | ASCII `PRLX` (`0x50 0x52 0x4c 0x58`). Used to validate packet framing. |
-| Version | 1 byte | Protocol version. Start at `1`. |
+| Version | 1 byte | Protocol version `2`. Version 1 plaintext packets are rejected. |
 | Header Length | 1 byte | Header size in bytes. Currently `24`. |
 | Flags | 2 bytes | Bitfield describing payload semantics. |
 | Stream ID | 4 bytes | Identifies a logical stream (e.g., video vs. audio). |
@@ -43,7 +44,7 @@ All multi-byte fields are **big-endian** (network byte order). The header is fix
 | Packet Count | 2 bytes | Total number of packets in the frame. |
 | Payload Type | 1 byte | Media or control payload classification. |
 | Reserved | 1 byte | Must be zero; reserved for future use. |
-| Payload Length | 2 bytes | Length of payload bytes following the header. |
+| Payload Length | 2 bytes | Length of the plaintext media payload, excluding sequence and tag. |
 
 ## Flags
 
@@ -72,11 +73,11 @@ separate config packets, but it will always be in Annex B format.
 
 ## MTU guidance
 
-We reserve space for the 24-byte header and target a safe UDP payload size that avoids
+We reserve space for the 24-byte header, 8-byte sequence and 16-byte tag and target a UDP payload size that avoids
 IP fragmentation on typical networks.
 
 - **MTU (bytes):** 1200
-- **Max payload size:** `MTU - header` = 1176 bytes
+- **Max payload size:** `MTU - header - sequence - tag` = 1152 bytes
 
 If the payload exceeds the maximum size, split it across multiple packets and populate
 `Packet ID` / `Packet Count` accordingly.
@@ -86,3 +87,9 @@ If the payload exceeds the maximum size, split it across multiple packets and po
 Increment the version when header fields or semantics change. For forward compatibility,
 receivers should ignore unknown flag bits and payload types, and should drop packets with
 an unexpected `Magic` value.
+
+## Authentication and replay protection
+
+The nonce is the four network-order stream ID bytes followed by the eight network-order sequence bytes. The header and sequence together are AES-GCM associated data. The sequence is allocated atomically across every stream and worker in the control session and is never reset when a stream stops, restarts, changes target, or switches transport. A new authenticated session receives a freshly generated random key, so its sequence may restart. The sender stops on sequence exhaustion. The receiver authenticates before parsing and uses a per-stream sliding replay window shared across receiver restarts. The USB bridge forwards the exact same encrypted packets unchanged.
+
+`secure_video_fixture.txt` contains a shared Rust/Kotlin interoperability vector. A benchmark receiver must authenticate and decrypt this exact format with the session key before consuming any video data; plaintext benchmark paths are not supported.

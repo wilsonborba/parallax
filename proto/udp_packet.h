@@ -5,7 +5,7 @@
 namespace parallax::proto {
 
 constexpr std::uint32_t kMagic = 0x50524c58; // "PRLX"
-constexpr std::uint8_t kVersion = 1;
+constexpr std::uint8_t kVersion = 2;
 constexpr std::uint8_t kHeaderSizeBytes = 24;
 
 constexpr std::uint16_t kFlagKeyFrame = 1 << 0;
@@ -18,7 +18,7 @@ constexpr std::uint8_t kPayloadAudio = 0x02;
 constexpr std::uint8_t kPayloadControl = 0x03;
 
 constexpr std::uint16_t kMtuBytes = 1200;
-constexpr std::uint16_t kMaxPayloadSize = kMtuBytes - kHeaderSizeBytes;
+constexpr std::uint16_t kMaxPayloadSize = kMtuBytes - kHeaderSizeBytes - 8 - 16;
 
 #pragma pack(push, 1)
 struct UdpPacketHeader {

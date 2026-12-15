@@ -23,17 +23,6 @@ pub(crate) enum UiState {
     Streaming,
 }
 
-impl UiState {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Idle => "Idle",
-            Self::Waiting => "Waiting",
-            Self::Connected => "Connected",
-            Self::Streaming => "Streaming",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct DaemonStatus {
     pub(crate) state: UiState,
@@ -65,6 +54,8 @@ pub(crate) enum DaemonCommand {
     Refresh,
     StartStream,
     StopStream,
+    StartMonitor(u32),
+    StopMonitor(u32),
     Shutdown,
 }
 
@@ -363,6 +354,18 @@ impl DaemonClient {
                 }
                 self.shutdown_child();
             }
+            DaemonCommand::StartMonitor(id) => {
+                self.ensure_connected();
+                if self.writer.is_some() {
+                    self.send_line(&format!("start {id}"), "start monitor");
+                }
+            }
+            DaemonCommand::StopMonitor(id) => {
+                self.ensure_connected();
+                if self.writer.is_some() {
+                    self.send_line(&format!("stop {id}"), "stop monitor");
+                }
+            }
             DaemonCommand::Shutdown => {
                 self.ensure_connected();
                 if self.writer.is_some() {
@@ -386,6 +389,10 @@ impl DaemonClient {
             DaemonCommand::StartStream => self.send_line("start", "start"),
             DaemonCommand::StopStream => self.send_line("stop", "stop"),
             DaemonCommand::Shutdown => self.send_line("stop", "shutdown"),
+            DaemonCommand::StartMonitor(id) => {
+                self.send_line(&format!("start {id}"), "start monitor")
+            }
+            DaemonCommand::StopMonitor(id) => self.send_line(&format!("stop {id}"), "stop monitor"),
         };
     }
 

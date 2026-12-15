@@ -28,7 +28,11 @@ object QrParser {
         }
         val queryParams = parseQueryParams(uri.query)
         val streamPort = queryParams["streamPort"]?.toIntOrNull()?.takeIf { it > 0 }
-        val accessPin = queryParams["pin"]?.takeIf { it.isNotBlank() }
+        val pin = queryParams["pin"]?.takeIf { it.isNotBlank() } ?: return null
+        val fingerprint = queryParams["fingerprint"]?.lowercase()?.takeIf {
+            it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' }
+        } ?: return null
+        val accessPin = "$pin/$fingerprint"
         return QrEndpoint(
             host = host,
             controlPort = port,

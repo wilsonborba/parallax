@@ -1,5 +1,4 @@
 use std::io::{Read, Write};
-use std::net::TcpStream;
 
 const PROTOCOL_VERSION: u8 = 1;
 const HEADER_LEN: usize = 4;
@@ -98,7 +97,7 @@ impl Frame {
     }
 }
 
-pub fn read_frame(stream: &mut TcpStream) -> Result<Option<Frame>, String> {
+pub fn read_frame(stream: &mut impl Read) -> Result<Option<Frame>, String> {
     let mut header = [0u8; HEADER_LEN];
     match stream.read_exact(&mut header) {
         Ok(()) => {}
@@ -130,7 +129,7 @@ pub fn read_frame(stream: &mut TcpStream) -> Result<Option<Frame>, String> {
     }))
 }
 
-pub fn write_frame(stream: &mut TcpStream, frame: &Frame) -> Result<(), String> {
+pub fn write_frame(stream: &mut impl Write, frame: &Frame) -> Result<(), String> {
     let bytes = frame.encode()?;
     stream
         .write_all(&bytes)

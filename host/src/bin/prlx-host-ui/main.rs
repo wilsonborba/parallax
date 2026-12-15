@@ -4,14 +4,27 @@ use std::sync::mpsc;
 use host::core::logging as loggins;
 
 mod daemon;
+mod localization;
 mod palette;
 mod qr;
 mod ui;
-mod widgets;
 
 const DEFAULT_SOCKET_PATH: &str = "~/.local/share/prlx/prlx.sock";
 
 fn main() -> eframe::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--help" | "-h") => {
+            println!(
+                "Usage: prlx-host-ui [--help] [--version]\n\nLaunch the Parallax Host desktop interface."
+            );
+            return Ok(());
+        }
+        Some("--version" | "-V") => {
+            println!("Parallax Host {}", host::version::label());
+            return Ok(());
+        }
+        _ => {}
+    }
     let socket_path = expand_path(DEFAULT_SOCKET_PATH);
     loggins::info(
         "ui",
@@ -19,7 +32,9 @@ fn main() -> eframe::Result<()> {
     );
 
     let native_options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1020.0, 760.0]),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 740.0])
+            .with_min_inner_size([480.0, 420.0]),
         ..Default::default()
     };
 

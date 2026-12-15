@@ -1,3 +1,8 @@
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod macos_ids;
+
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -45,6 +50,17 @@ pub struct CaptureRegion {
     pub y: i32,
 }
 
+#[cfg(target_os = "macos")]
+pub fn list_displays() -> Result<Vec<DisplayInfo>, String> {
+    macos::list_displays()
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_capture_selector(selector: &str) -> Result<String, String> {
+    macos::capture_selector(selector)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn list_displays() -> Result<Vec<DisplayInfo>, String> {
     match Command::new("xrandr").arg("--query").output() {
         Ok(output) => {
@@ -147,6 +163,12 @@ pub fn virtual_backend_status() -> VirtualBackendStatus {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn list_virtual_displays() -> Result<Vec<VirtualDisplay>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn list_virtual_displays() -> Result<Vec<VirtualDisplay>, String> {
     let path = virtual_config_path()?;
     if !path.exists() {
@@ -248,12 +270,24 @@ pub fn resolve_capture_region(selector: &str) -> Result<Option<CaptureRegion>, S
     Err("display_id not found".to_string())
 }
 
+#[cfg(target_os = "macos")]
+pub fn enable_virtual_display(_display: VirtualDisplay) -> Result<(), String> {
+    Err("Virtual displays are not supported on macOS".to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn enable_virtual_display(display: VirtualDisplay) -> Result<(), String> {
     apply_setmonitor(&display)?;
     upsert_virtual_display(&display)?;
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub fn apply_persisted_virtual_displays() -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn apply_persisted_virtual_displays() -> Result<Vec<String>, String> {
     let displays = list_virtual_displays()?;
     let mut applied = Vec::new();
@@ -269,6 +303,12 @@ pub fn apply_persisted_virtual_displays() -> Result<Vec<String>, String> {
     Ok(applied)
 }
 
+#[cfg(target_os = "macos")]
+pub fn disable_virtual_display(_id: &str) -> Result<(), String> {
+    Err("Virtual displays are not supported on macOS".to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn disable_virtual_display(id: &str) -> Result<(), String> {
     let status = Command::new("xrandr").arg("--delmonitor").arg(id).status();
     if let Ok(exit) = status {
@@ -472,7 +512,8 @@ fn write_virtual_displays(displays: &[VirtualDisplay]) -> Result<(), String> {
 }
 
 fn virtual_config_path() -> Result<PathBuf, String> {
-    let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("Cannot locate the user configuration directory")?;

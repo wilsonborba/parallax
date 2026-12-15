@@ -1,60 +1,40 @@
 <!doctype html>
 <html lang="en">
-    <head>
-        <base href="$FLUTTER_BASE_HREF" />
-
-        <meta charset="UTF-8" />
-        <meta content="IE=Edge" http-equiv="X-UA-Compatible" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-
-        <!-- Primary SEO -->
-        <title>Parallax — Stream your Linux desktop into VR</title>
-        <meta
-            name="description"
-            content="Parallax is an open-source, experimental remote-rendering pipeline to stream a Linux desktop into VR with ultra-low latency. Early development v0.2."
-        />
-        <meta
-            name="keywords"
-            content="Parallax, VR streaming, Linux, X11, H.264, UDP, Rust, Android, Jetpack Compose, spatial computing"
-        />
-        <meta name="theme-color" content="#0B0B10" />
-
-        <!-- Open Graph -->
-        <meta
-            property="og:title"
-            content="Parallax — Stream your Linux desktop into VR"
-        />
-        <meta
-            property="og:description"
-            content="Open-source. Experimental. Built for the future of spatial computing. Early development (v0.2)."
-        />
-        <meta property="og:type" content="website" />
-        <meta property="og:site_name" content="Parallax" />
-
-        <!-- Twitter -->
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-            name="twitter:title"
-            content="Parallax — Stream your Linux desktop into VR"
-        />
-        <meta
-            name="twitter:description"
-            content="Open-source remote-rendering pipeline: X11 capture → H.264 → UDP → Android VR client. Early development (v0.2)."
-        />
-
-        <!-- iOS / PWA -->
-        <meta name="mobile-web-app-capable" content="yes" />
-        <meta
-            name="apple-mobile-web-app-status-bar-style"
-            content="black-translucent"
-        />
-        <meta name="apple-mobile-web-app-title" content="Parallax" />
-        <link rel="apple-touch-icon" href="icons/Icon-192.png" />
-        <link rel="manifest" href="manifest.json" />
-        <link rel="icon" type="image/png" href="favicon.png" />
-    </head>
-
-    <body>
-        <script src="flutter_bootstrap.js" async></script>
-    </body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Stream your Linux or Mac desktop to Meta Quest over Wi-Fi or USB. macOS support is experimental.">
+  <meta property="og:title" content="Parallax — Linux or Mac desktop on Meta Quest">
+  <meta property="og:description" content="Stream your Linux or Mac desktop to Meta Quest over Wi-Fi or USB. macOS support is experimental.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://parallax.asodya.com/assets/quest/quest_3s_headset.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Parallax — Linux or Mac desktop on Meta Quest">
+  <meta name="twitter:description" content="Stream your Linux or Mac desktop to Meta Quest over Wi-Fi or USB. macOS support is experimental.">
+  <meta name="twitter:image" content="https://parallax.asodya.com/assets/quest/quest_3s_headset.webp">
+  <meta name="theme-color" content="#10110e">
+  <title>Parallax — Linux or Mac desktop on Meta Quest</title>
+  <link rel="icon" href="/favicon.png">
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="/site.css">
+  <script src="/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/v1/home" aria-label="Parallax home"><img class="brand-mark" src="/assets/img/logo.png" alt=""><span>PARALLAX</span></a>
+      <nav class="desktop-nav" aria-label="Primary navigation" id="desktop-nav"></nav>
+      <div class="header-controls">
+        <label class="sr-only" for="language">Language</label>
+        <select id="language" aria-label="Language"><option value="en">EN</option><option value="pt">PT</option><option value="th">TH</option></select>
+        <button id="theme" class="icon-button" type="button" aria-label="Switch theme" title="Switch theme"><span aria-hidden="true">◐</span></button>
+        <button id="menu-button" class="icon-button menu-button" type="button" aria-expanded="false" aria-controls="mobile-nav" aria-label="Open navigation"><span aria-hidden="true">☰</span></button>
+      </div>
+    </div>
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" hidden></nav>
+  </header>
+  <main id="main" tabindex="-1"><noscript>Enable JavaScript to view the Parallax site.</noscript></main>
+  <footer id="footer"></footer>
+</body>
 </html>

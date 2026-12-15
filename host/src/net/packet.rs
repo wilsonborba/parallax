@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::encode::h264::EncodedFrame;
 
 const MAGIC: [u8; 4] = *b"PRLX";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const HEADER_LENGTH: u8 = 24;
 const MAX_MTU: usize = 1200;
-const MAX_PAYLOAD_SIZE: usize = MAX_MTU - HEADER_LENGTH as usize;
+const MAX_PAYLOAD_SIZE: usize = MAX_MTU - HEADER_LENGTH as usize - 8 - 16;
 const PAYLOAD_TYPE_VIDEO: u8 = 0x01;
 const RESERVED: u8 = 0;
 
