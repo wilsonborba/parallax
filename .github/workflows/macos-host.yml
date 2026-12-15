@@ -1,0 +1,27 @@
+name: macOS host build
+
+on:
+  push:
+    branches: [feature/quest-cable-downloads]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FFmpeg and pkg-config
+        run: brew install ffmpeg pkg-config
+      - name: Build host binaries
+        working-directory: host
+        run: |
+          export PKG_CONFIG_PATH="$(brew --prefix ffmpeg)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          cargo build --locked --release --jobs 1 --bin prlx-hostd --bin prlx-host-ui
+      - name: Check daemon help
+        run: |
+          host/target/release/prlx-hostd --help | grep -F 'Usage: prlx-hostd'

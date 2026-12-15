@@ -1,10 +1,13 @@
+#[cfg(target_os = "linux")]
 use std::env;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
 use host::cli::{CliAction, CliConfig};
 use host::control;
 use host::display;
 
+#[cfg(target_os = "linux")]
 fn configure_graphics_env(display_name: &str) {
     unsafe {
         env::set_var("DISPLAY", display_name);
@@ -64,6 +67,7 @@ fn main() {
         },
         CliAction::Run(config) => {
             println!("Starting host control daemon with config: {config:?}");
+            #[cfg(target_os = "linux")]
             configure_graphics_env(&config.display);
 
             match display::apply_persisted_virtual_displays() {

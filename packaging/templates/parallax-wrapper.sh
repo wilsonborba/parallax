@@ -10,6 +10,7 @@ Usage: parallax [command] [args]
 
 Commands:
   ui                 Launch Parallax Host UI (default)
+  usb                Stream over an authorized USB cable
   host [args]        Run prlx-hostd directly with optional args
   doctor             Show installation paths and binary status
   help               Show this help
@@ -23,6 +24,9 @@ case "$cmd" in
       pkill -x prlx-hostd >/dev/null 2>&1 || true
     fi
     exec "$BIN_DIR/prlx-host-ui"
+    ;;
+  usb)
+    exec python3 "$BIN_DIR/usb.py"
     ;;
   host)
     shift || true

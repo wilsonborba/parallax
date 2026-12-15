@@ -9,10 +9,19 @@ class AppLocalizationsTh extends AppLocalizations {
   AppLocalizationsTh([String locale = 'th']) : super(locale);
 
   @override
+  String get navHome => 'หน้าแรก';
+
+  @override
+  String get navDownload => 'ดาวน์โหลด';
+
+  @override
+  String get navPages => 'หน้าเว็บ';
+
+  @override
   String get navBrand => 'PARALLAX';
 
   @override
-  String get navBadge => 'EXPERIMENTAL v0.1';
+  String get navBadge => 'EXPERIMENTAL v0.2';
 
   @override
   String get navArchitecture => 'สถาปัตยกรรม';
@@ -59,7 +68,7 @@ class AppLocalizationsTh extends AppLocalizations {
   String get heroSecondaryCta => 'ดูบน GitHub';
 
   @override
-  String get heroMicroText => 'กำลังอยู่ในช่วงการพัฒนาขั้นต้น (v0.1)';
+  String get heroMicroText => 'กำลังอยู่ในช่วงการพัฒนาขั้นต้น (v0.2)';
 
   @override
   String get aboutTitle => 'Parallax คืออะไร?';
@@ -343,10 +352,10 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get roadmapSubtitle =>
-      'เวอร์ชันทดลองเริ่มต้น (v0.1) กำลังพัฒนาอย่างต่อเนื่องเพื่อลดความหน่วง';
+      'เวอร์ชันทดลองเริ่มต้น (v0.2) กำลังพัฒนาอย่างต่อเนื่องเพื่อลดความหน่วง';
 
   @override
-  String get roadmapStatus1 => 'เวอร์ชันทดลองเริ่มต้น (v0.1)';
+  String get roadmapStatus1 => 'เวอร์ชันทดลองเริ่มต้น (v0.2)';
 
   @override
   String get roadmapStatus2 =>

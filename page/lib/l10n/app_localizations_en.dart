@@ -9,10 +9,19 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get navHome => 'Home';
+
+  @override
+  String get navDownload => 'Downloads';
+
+  @override
+  String get navPages => 'Pages';
+
+  @override
   String get navBrand => 'PARALLAX';
 
   @override
-  String get navBadge => 'EXPERIMENTAL v0.1';
+  String get navBadge => 'EXPERIMENTAL v0.2';
 
   @override
   String get navArchitecture => 'Architecture';
@@ -59,7 +68,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get heroSecondaryCta => 'View on GitHub';
 
   @override
-  String get heroMicroText => 'Currently in early development (v0.1).';
+  String get heroMicroText => 'Currently in early development (v0.2).';
 
   @override
   String get aboutTitle => 'What is Parallax?';
@@ -344,10 +353,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get roadmapSubtitle =>
-      'Early experimental release (v0.1). Actively evolving; stability and latency work ongoing.';
+      'Early experimental release (v0.2). Actively evolving; stability and latency work ongoing.';
 
   @override
-  String get roadmapStatus1 => 'Early experimental release (v0.1).';
+  String get roadmapStatus1 => 'Early experimental release (v0.2).';
 
   @override
   String get roadmapStatus2 =>

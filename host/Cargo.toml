@@ -1,11 +1,10 @@
 [package]
 name = "host"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
 libc = "0.2"
-x11 = { version = "2.21", features = ["xfixes", "xlib", "xrender"] }
 ffmpeg-next = { version = "8", default-features = false, features = [
   "codec",
   "format",
@@ -20,3 +19,6 @@ ctrlc = "3.4"
 eframe = "0.27"
 egui = "0.27"
 qrcode = "0.14"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11 = { version = "2.21", features = ["xfixes", "xlib", "xrender"] }

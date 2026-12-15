@@ -12,7 +12,7 @@ use crate::palette::{
 };
 use crate::qr::qr_to_image;
 use crate::widgets::{
-    accent_button, daemon_label, ghost_button, info_row, lerp_color, primary_button, status_chip,
+    accent_button, daemon_label, ghost_button, info_row, primary_button, status_chip,
 };
 use std::collections::VecDeque;
 
@@ -278,15 +278,9 @@ impl eframe::App for HostUiApp {
 
                         let (label, color) = match (self.status.connected, self.status.state) {
                             (false, _) => ("Connecting…", palette.muted),
-                            (true, UiState::Streaming) => ("Streaming", palette.accent),
-                            (true, UiState::Waiting) => (
-                                "Waiting",
-                                lerp_color(palette.accent, palette.accent_glow, 0.35),
-                            ),
-                            (true, _) => (
-                                "Ready",
-                                lerp_color(palette.accent, palette.accent_glow, 0.25),
-                            ),
+                            (true, UiState::Streaming) => ("Streaming", palette.accent_glow),
+                            (true, UiState::Waiting) => ("Waiting", palette.warning),
+                            (true, _) => ("Ready", Color32::from_rgb(20, 86, 160)),
                         };
 
                         status_chip(ui, label, color);
@@ -301,7 +295,7 @@ impl eframe::App for HostUiApp {
 
                             let start = ui.add_enabled(
                                 self.status.state != UiState::Streaming,
-                                primary_button("▶ Start", &palette),
+                                primary_button("Start stream", &palette),
                             );
                             if start.clicked() {
                                 loggins::info("ui", "Start clicked");
@@ -311,7 +305,7 @@ impl eframe::App for HostUiApp {
 
                             let stop = ui.add_enabled(
                                 self.status.state == UiState::Streaming,
-                                secondary_button("■ Stop", &palette),
+                                secondary_button("Stop stream", &palette),
                             );
                             if stop.clicked() {
                                 loggins::info("ui", "Stop clicked");
@@ -319,7 +313,7 @@ impl eframe::App for HostUiApp {
                                 self.daemon.send(DaemonCommand::StopStream);
                             }
 
-                            if ui.add(ghost_button("↻ Refresh", &palette)).clicked() {
+                            if ui.add(ghost_button("Refresh", &palette)).clicked() {
                                 loggins::info("ui", "Refresh clicked");
                                 self.push_log("UI", "DEBUG", "Refresh clicked");
                                 self.daemon.send(DaemonCommand::Refresh);
