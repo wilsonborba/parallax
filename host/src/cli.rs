@@ -31,7 +31,10 @@ pub enum CliAction {
 
 impl CliConfig {
     pub fn from_env() -> Result<CliAction, String> {
-        let mut display = String::from(":0");
+        #[cfg(target_os = "macos")]
+        let mut display = String::from("Capture screen 0");
+        #[cfg(not(target_os = "macos"))]
+        let mut display = env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
         let mut bind_addr = String::from("0.0.0.0:5000");
         let mut target_addr = String::from("127.0.0.1:5000");
         let mut control_bind = String::from("0.0.0.0:0");

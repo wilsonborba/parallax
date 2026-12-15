@@ -64,6 +64,14 @@ struct StreamSlot {
     metrics: Arc<StreamMetrics>,
 }
 
+impl StreamSlot {
+    fn running(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.join.is_finished())
+    }
+}
+
 #[derive(Debug, Default)]
 struct StreamMetrics {
     width: AtomicU32,
@@ -128,7 +136,7 @@ impl StreamController {
             .slots
             .lock()
             .map_err(|_| "stream lock poisoned".to_string())?;
-        Ok(slots.values().any(|slot| slot.handle.is_some()))
+        Ok(slots.values().any(|slot| slot.running()))
     }
 }
 
@@ -142,7 +150,7 @@ impl StreamCoordinator for StreamController {
             .get_mut(&stream_id)
             .ok_or_else(|| "stream_id not found".to_string())?;
 
-        if slot.handle.is_some() {
+        if slot.running() {
             return Ok(());
         }
 
@@ -207,7 +215,7 @@ impl StreamCoordinator for StreamController {
                 let next_target = offset_port(&target, stream_id.saturating_sub(1));
                 let changed = slot.target.as_deref() != Some(next_target.as_str());
                 slot.target = Some(next_target);
-                if changed && slot.handle.is_some() {
+                if changed && slot.running() {
                     to_restart.push(stream_id);
                 }
             }
@@ -230,7 +238,7 @@ impl StreamCoordinator for StreamController {
                 .target
                 .clone()
                 .unwrap_or_else(|| slot.meta.target_addr.clone());
-            let running = slot.handle.is_some();
+            let running = slot.running();
             let width = slot.metrics.width.load(Ordering::Relaxed);
             let height = slot.metrics.height.load(Ordering::Relaxed);
             let fps_x100 = slot.metrics.fps_x100.load(Ordering::Relaxed);
@@ -300,7 +308,7 @@ impl StreamCoordinator for StreamController {
                     changed = true;
                 }
             }
-            should_restart = changed && slot.handle.is_some();
+            should_restart = changed && slot.running();
         }
 
         if should_restart {
@@ -426,9 +434,10 @@ pub fn run_with_shutdown(config: ControlConfig, running: Arc<AtomicBool>) -> Res
     let status_state = Arc::clone(&daemon_status);
     let status_running = Arc::clone(&running);
 
+    let status_listener = bind_status_socket(socket_path)?;
     thread::spawn(move || {
         if let Err(err) = run_status_socket(
-            socket_path,
+            status_listener,
             status_stream_controller,
             status_state,
             status_running,
@@ -516,10 +525,8 @@ fn run_streaming(
         stream_id, config.target_addr
     );
 
-    let capture = capture::x11::init(capture::x11::X11CaptureConfig {
-        display: config.display.clone(),
-    })
-    .map_err(|err| format!("Failed to initialize X11 capture: {err}"))?;
+    let capture = capture::open(&config.display)
+        .map_err(|err| format!("Failed to initialize display capture: {err}"))?;
 
     let encoder = encode::h264::init(encode::h264::H264Config {
         prefer_vaapi: config.prefer_vaapi,
@@ -547,13 +554,7 @@ fn run_streaming(
     let mut window_start = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
-        let (pixels, width, height) = match capture.next_frame() {
-            Ok(frame) => frame,
-            Err(error) => {
-                eprintln!("Capture error: {error}");
-                continue;
-            }
-        };
+        let (pixels, width, height) = capture.next_frame()?;
 
         let raw_frame =
             encode::h264::RawFrame::new(pixels, width, height, encode::h264::RawPixelFormat::Bgra);
@@ -611,12 +612,7 @@ fn run_streaming(
     Ok(())
 }
 
-fn run_status_socket(
-    path: PathBuf,
-    stream_controller: Arc<StreamController>,
-    daemon_status: Arc<Mutex<DaemonStatus>>,
-    running: Arc<AtomicBool>,
-) -> Result<(), String> {
+fn bind_status_socket(path: PathBuf) -> Result<UnixListener, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("Failed to create socket directory {parent:?}: {err}"))?;
@@ -652,9 +648,20 @@ fn run_status_socket(
         .set_nonblocking(true)
         .map_err(|err| format!("Failed to set socket non-blocking: {err}"))?;
 
-    // ✅ This print is what you were missing.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
     println!("Status socket bound on {:?}", path);
 
+    Ok(listener)
+}
+
+fn run_status_socket(
+    listener: UnixListener,
+    stream_controller: Arc<StreamController>,
+    daemon_status: Arc<Mutex<DaemonStatus>>,
+    running: Arc<AtomicBool>,
+) -> Result<(), String> {
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {

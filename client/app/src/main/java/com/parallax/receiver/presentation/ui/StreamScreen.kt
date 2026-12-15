@@ -47,6 +47,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -89,6 +91,8 @@ import com.parallax.receiver.domain.model.UiState
 import com.parallax.receiver.domain.model.VideoDimensions
 import com.parallax.receiver.presentation.theme.spacing
 import com.parallax.receiver.presentation.vm.StreamUiEvent
+import com.parallax.receiver.core.config.USB_CONTROL_PORT
+import com.parallax.receiver.core.config.USB_STREAM_PORT
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
@@ -126,7 +130,7 @@ fun StreamScreen(
     onAccessPinChanged: (String) -> Unit,
     onQrPayloadScanned: (String) -> Unit,
     onSurfaceAvailable: (Int, Surface) -> Unit,
-    onSurfaceDestroyed: (Int) -> Unit,
+    onSurfaceDestroyed: (Int, Surface) -> Unit,
     onAddMonitorClicked: () -> Unit,
     onRemoveMonitorClicked: (String) -> Unit,
     onRefreshTopologyClicked: () -> Unit,
@@ -150,17 +154,14 @@ fun StreamScreen(
         uiEvents.collect { event ->
             when (event) {
                 is StreamUiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
-                is StreamUiEvent.OpenMonitorWindow -> {
-                    if (windowStreamId == 1) {
-                        onOpenMonitorWindow(event.streamId)
-                    }
-                }
-                StreamUiEvent.CloseWindow -> {
-                    if (windowStreamId > 1) {
-                        onCloseWindowRequested()
-                    }
-                }
             }
+        }
+    }
+    // Close a secondary window when its monitor is removed or stopped.
+    val activePanels = uiState.monitorPanels.filter { it.running }.map { it.streamId }
+    LaunchedEffect(windowStreamId, activePanels) {
+        if (windowStreamId > 1 && windowStreamId !in activePanels) {
+            onCloseWindowRequested()
         }
     }
     Scaffold(
@@ -293,6 +294,7 @@ fun StreamScreen(
                             onRefreshTopologyClicked = onRefreshTopologyClicked,
                             onStartMonitorClicked = onStartMonitorClicked,
                             onStopMonitorClicked = onStopMonitorClicked,
+                            onOpenMonitorWindow = onOpenMonitorWindow,
                             showMonitorControls = windowStreamId == 1,
                             statsEnabled = statsEnabled,
                             onStatsVisibilityChanged = { enabled ->
@@ -334,6 +336,7 @@ private fun ControlsPanel(
     onRefreshTopologyClicked: () -> Unit,
     onStartMonitorClicked: (String) -> Unit,
     onStopMonitorClicked: (String) -> Unit,
+    onOpenMonitorWindow: (Int) -> Unit,
     showMonitorControls: Boolean,
     statsEnabled: Boolean,
     onStatsVisibilityChanged: (Boolean) -> Unit,
@@ -451,6 +454,7 @@ private fun ControlsPanel(
             if (showMonitorControls) {
                 MonitorControls(
                     monitorPanels = uiState.monitorPanels,
+                    onOpenMonitorWindow = onOpenMonitorWindow,
                     topologyBusy = uiState.topologyBusy,
                     onAddMonitorClicked = onAddMonitorClicked,
                     onRemoveMonitorClicked = onRemoveMonitorClicked,
@@ -574,6 +578,7 @@ private fun FirstRunHint(
 @Composable
 private fun MonitorControls(
     monitorPanels: List<MonitorPanelState>,
+    onOpenMonitorWindow: (Int) -> Unit,
     topologyBusy: Boolean,
     onAddMonitorClicked: () -> Unit,
     onRemoveMonitorClicked: (String) -> Unit,
@@ -582,7 +587,7 @@ private fun MonitorControls(
     onStopMonitorClicked: (String) -> Unit,
 ) {
     val spacing = MaterialTheme.spacing
-    val canAdd = monitorPanels.size < 3 && !topologyBusy
+    val canAdd = monitorPanels.size < 2 && !topologyBusy
     Column(verticalArrangement = Arrangement.spacedBy(spacing.small)) {
         Surface(
             shape = MaterialTheme.shapes.large,
@@ -655,6 +660,11 @@ private fun MonitorControls(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (panel.running) {
+                            OutlinedButton(onClick = { onOpenMonitorWindow(panel.streamId) }) {
+                                Text("Open monitor window")
+                            }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(spacing.small),
                             verticalAlignment = Alignment.CenterVertically,
@@ -726,7 +736,7 @@ private fun ConnectionSettings(
             color = MaterialTheme.colorScheme.onBackground,
         )
         Text(
-            text = "Step 1: Scan the QR code shown on the host.",
+            text = "Scan the host QR for Wi-Fi, or run parallax usb on the host and select USB cable.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -734,6 +744,11 @@ private fun ConnectionSettings(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
+            OutlinedButton(enabled = enabled, onClick = {
+                onHostChanged("127.0.0.1")
+                onControlPortChanged(USB_CONTROL_PORT)
+                onStreamPortChanged(USB_STREAM_PORT)
+            }) { Text("Use USB cable") }
             OutlinedButton(
                 onClick = onScanQrClicked,
                 enabled = enabled,
@@ -945,14 +960,14 @@ private fun StreamActions(
 ) {
     val spacing = MaterialTheme.spacing
     if (receiverRunning) {
-        OutlinedButton(onClick = onStopClicked, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), onClick = onStopClicked, modifier = Modifier.fillMaxWidth()) {
             Text("Stop stream")
         }
         return
     }
     when (status) {
         StreamState.Status.Idle -> {
-            FilledTonalButton(onClick = onStartClicked, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onStartClicked, modifier = Modifier.fillMaxWidth()) {
                 Text("Start stream")
             }
         }
@@ -972,13 +987,13 @@ private fun StreamActions(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            OutlinedButton(onClick = onStopClicked, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), onClick = onStopClicked, modifier = Modifier.fillMaxWidth()) {
                 Text("Cancel")
             }
         }
 
         StreamState.Status.Streaming -> {
-            OutlinedButton(onClick = onStopClicked, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), onClick = onStopClicked, modifier = Modifier.fillMaxWidth()) {
                 Text("Stop stream")
             }
         }
@@ -989,7 +1004,7 @@ private fun StreamActions(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )
-            FilledTonalButton(onClick = onStartClicked, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onStartClicked, modifier = Modifier.fillMaxWidth()) {
                 Text("Retry")
             }
         }
@@ -1112,7 +1127,12 @@ private fun StreamStatusBadge(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = when (status) {
+                    StreamState.Status.Error -> MaterialTheme.colorScheme.error
+                    StreamState.Status.Connecting -> MaterialTheme.colorScheme.tertiary
+                    StreamState.Status.Streaming -> MaterialTheme.colorScheme.primary
+                    StreamState.Status.Idle -> MaterialTheme.colorScheme.secondary
+                },
             )
             if (!message.isNullOrBlank()) {
                 Text(
@@ -1193,7 +1213,7 @@ private fun VideoGridArea(
     baseHeight: Dp,
     scale: Float,
     onSurfaceAvailable: (Int, Surface) -> Unit,
-    onSurfaceDestroyed: (Int) -> Unit,
+    onSurfaceDestroyed: (Int, Surface) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (panels.size <= 1) {
@@ -1285,7 +1305,7 @@ fun VideoArea(
     scale: Float,
     useBaseSize: Boolean = true,
     onSurfaceAvailable: (Int, Surface) -> Unit,
-    onSurfaceDestroyed: (Int) -> Unit,
+    onSurfaceDestroyed: (Int, Surface) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentOnSurfaceAvailable by rememberUpdatedState(onSurfaceAvailable)
@@ -1324,7 +1344,7 @@ fun VideoArea(
                                 ) = Unit
 
                                 override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                    currentOnSurfaceDestroyed(streamId)
+                                    currentOnSurfaceDestroyed(streamId, holder.surface)
                                 }
                             },
                         )

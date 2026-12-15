@@ -19,7 +19,12 @@ pub(crate) fn status_chip(ui: &mut egui::Ui, text: &str, fill: Color32) {
         .inner_margin(egui::Margin::symmetric(12.0, 6.0));
 
     frame.show(ui, |ui| {
-        ui.label(RichText::new(text).size(13.0).color(Color32::WHITE));
+        let ink = if fill.to_normalized_gamma_f32()[1] > 0.55 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        ui.label(RichText::new(text).size(13.0).color(ink));
     });
 
     ui.add_space(4.0);
@@ -36,38 +41,24 @@ pub(crate) fn daemon_label(connected: bool) -> &'static str {
 pub(crate) fn primary_button<'a>(label: &'a str, palette: &'a UiPalette) -> egui::Button<'a> {
     egui::Button::new(RichText::new(label).size(14.0).color(Color32::WHITE))
         .fill(palette.accent)
-        .min_size(egui::vec2(120.0, 38.0))
+        .min_size(egui::vec2(120.0, 44.0))
 }
 
 pub(crate) fn secondary_button<'a>(label: &'a str, palette: &'a UiPalette) -> egui::Button<'a> {
-    let (fill, text_color) = if palette.is_dark {
-        (Color32::from_rgb(50, 54, 64), Color32::WHITE)
-    } else {
-        (Color32::from_rgb(233, 236, 244), palette.text)
-    };
-
-    egui::Button::new(RichText::new(label).size(14.0).color(text_color))
-        .fill(fill)
-        .min_size(egui::vec2(110.0, 38.0))
+    egui::Button::new(RichText::new(label).size(14.0).color(palette.error))
+        .stroke(Stroke::new(1.0, palette.error))
+        .min_size(egui::vec2(110.0, 44.0))
 }
 
 pub(crate) fn accent_button<'a>(label: &'a str, palette: &'a UiPalette) -> egui::Button<'a> {
     egui::Button::new(RichText::new(label).size(14.0).color(Color32::WHITE))
         .fill(palette.accent)
         .stroke(Stroke::new(1.0, palette.accent))
-        .min_size(egui::vec2(140.0, 38.0))
+        .min_size(egui::vec2(140.0, 44.0))
 }
 
 pub(crate) fn ghost_button<'a>(label: &'a str, palette: &'a UiPalette) -> egui::Button<'a> {
     egui::Button::new(RichText::new(label).size(14.0).color(palette.text))
         .stroke(Stroke::new(1.0, palette.card_border))
-        .min_size(egui::vec2(110.0, 38.0))
-}
-
-pub(crate) fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let r = from.r() as f32 + (to.r() as f32 - from.r() as f32) * t;
-    let g = from.g() as f32 + (to.g() as f32 - from.g() as f32) * t;
-    let b = from.b() as f32 + (to.b() as f32 - from.b() as f32) * t;
-    Color32::from_rgb(r as u8, g as u8, b as u8)
+        .min_size(egui::vec2(110.0, 44.0))
 }

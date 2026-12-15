@@ -1,4 +1,6 @@
+#[cfg(target_os = "linux")]
 use std::env;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -9,6 +11,7 @@ use host::cli::{CliAction, CliConfig};
 use host::control;
 use host::display;
 
+#[cfg(target_os = "linux")]
 fn configure_graphics_env(display_name: &str) {
     // Keep xrandr/X11 calls aligned with the daemon's configured display.
     unsafe {
@@ -69,6 +72,7 @@ fn main() {
         },
         CliAction::Run(config) => {
             println!("Starting prlx-hostd with config: {config:?}");
+            #[cfg(target_os = "linux")]
             configure_graphics_env(&config.display);
 
             match display::apply_persisted_virtual_displays() {
@@ -102,6 +106,7 @@ fn main() {
 
             if let Err(error) = control::server::run_with_shutdown(control_config, running) {
                 eprintln!("Control server error: {error}");
+                std::process::exit(1);
             }
         }
     }
