@@ -11,13 +11,15 @@ import "neon_button.dart";
 class ParallaxHeader extends StatelessWidget {
   const ParallaxHeader({
     super.key,
-    this.onNavigateToSection,
+    required this.active,
+    required this.navigate,
   });
 
-  final void Function(String sectionKey)? onNavigateToSection;
+  final String active;
+  final ValueChanged<String> navigate;
 
   Future<void> _openGithub() async {
-    final uri = Uri.parse("https://github.com/asodya/parallax");
+    final uri = Uri.parse("https://github.com/wilsonborba/parallax");
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
@@ -32,7 +34,12 @@ class ParallaxHeader extends StatelessWidget {
     final controller = AppScope.of(context);
 
     final screenWidth = MediaQuery.of(context).size.width;
-    final showNavLinks = screenWidth >= 1024;
+    final tabs = {
+      'home': l10n!.navHome, 'quest': 'Meta Quest', 'features': l10n.navFeatures,
+      'architecture': l10n.navArchitecture, 'setup': l10n.navGetStarted,
+      'protocol': l10n.navProtocol, 'roadmap': l10n.navRoadmap,
+      'community': l10n.communityTitle, 'download': l10n.navDownload,
+    };
     final showGithubBtn = screenWidth >= 640;
 
     return ClipRect(
@@ -55,7 +62,7 @@ class ParallaxHeader extends StatelessWidget {
             children: [
               // ── Logo & Brand ─────────────────────────────────────
               InkWell(
-                onTap: () => onNavigateToSection?.call("hero"),
+                onTap: () => navigate("home"),
                 borderRadius: BorderRadius.circular(8),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -68,87 +75,45 @@ class ParallaxHeader extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     Text(
-                      l10n?.navBrand ?? "PARALLAX",
+                      l10n.navBrand,
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.2,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          color: isDark
-                              ? const Color(0xFF333333)
-                              : const Color(0xFFD1D5DB),
-                        ),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        "v0.1",
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                        ),
                       ),
                     ),
                   ],
                 ),
               ),
 
-              // ── Nav Links (Desktop — centred) ─────────────────────
-              if (showNavLinks)
-                Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _NavLink(
-                            label: "Meta Quest",
-                            onTap: () => onNavigateToSection?.call("quest"),
-                            isDark: isDark,
-                          ),
-                          _NavLink(
-                            label: l10n?.navArchitecture ?? "Architecture",
-                            onTap: () => onNavigateToSection?.call("architecture"),
-                            isDark: isDark,
-                          ),
-                          _NavLink(
-                            label: l10n?.navFeatures ?? "Features",
-                            onTap: () => onNavigateToSection?.call("features"),
-                            isDark: isDark,
-                          ),
-                          _NavLink(
-                            label: l10n?.navHowItWorks ?? "How It Works",
-                            onTap: () => onNavigateToSection?.call("howItWorks"),
-                            isDark: isDark,
-                          ),
-                          _NavLink(
-                            label: l10n?.navGetStarted ?? "Get Started",
-                            onTap: () => onNavigateToSection?.call("gettingStarted"),
-                            isDark: isDark,
-                          ),
-                          _NavLink(
-                            label: l10n?.navProtocol ?? "Protocol",
-                            onTap: () => onNavigateToSection?.call("protocol"),
-                            isDark: isDark,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              else
-                const Spacer(),
-
+              if (screenWidth >= 1100)
+                for (final name in ['home', 'quest', 'features', 'setup'])
+                  TextButton(
+                    onPressed: () => navigate(name),
+                    style: TextButton.styleFrom(
+                      foregroundColor: active == name
+                          ? (isDark ? MyThemes.brandLime : MyThemes.brandPurple)
+                          : colorScheme.onSurface),
+                    child: Text(tabs[name]!)),
+              Expanded(child: Align(alignment: Alignment.centerLeft, child:
+                PopupMenuButton<String>(
+                  tooltip: l10n.navPages,
+                  initialValue: active,
+                  onSelected: navigate,
+                  itemBuilder: (_) => [for (final entry in tabs.entries)
+                    CheckedPopupMenuItem(value: entry.key, checked: active == entry.key, child: Text(entry.value))],
+                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (screenWidth >= 480) Flexible(child: Text(tabs[active]!, overflow: TextOverflow.ellipsis)),
+                      const Icon(Icons.menu),
+                    ])),
+                ),
+              )),
+              if (screenWidth >= 800 && active != 'download')
+                TextButton.icon(onPressed: () => navigate('download'), icon: const Icon(Icons.download_outlined), label: Text(l10n.navDownload)),
               // ── Right Controls ────────────────────────────────────
               // Language Selector
               PopupMenuButton<String>(
-                tooltip: l10n?.navLanguage ?? "Language",
+                tooltip: l10n.navLanguage,
                 icon: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -199,8 +164,8 @@ class ParallaxHeader extends StatelessWidget {
                   color: colorScheme.onSurface,
                 ),
                 tooltip: isDark
-                    ? (l10n?.navThemeLight ?? "Light Mode")
-                    : (l10n?.navThemeDark ?? "Dark Mode"),
+                    ? l10n.navThemeLight
+                    : l10n.navThemeDark,
                 onPressed: () => controller.toggleThemeMode(),
               ),
 
@@ -244,59 +209,6 @@ class ParallaxHeader extends StatelessWidget {
           if (isSelected)
             Icon(Icons.check, size: 16, color: accent),
         ],
-      ),
-    );
-  }
-}
-
-class _NavLink extends StatefulWidget {
-  const _NavLink({
-    required this.label,
-    required this.onTap,
-    required this.isDark,
-  });
-
-  final String label;
-  final VoidCallback onTap;
-  final bool isDark;
-
-  @override
-  State<_NavLink> createState() => _NavLinkState();
-}
-
-class _NavLinkState extends State<_NavLink> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final accent = widget.isDark ? MyThemes.brandLime : MyThemes.brandPurple;
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: _hovered ? accent : Colors.transparent,
-                width: 1.5,
-              ),
-            ),
-          ),
-          child: Text(
-            widget.label,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: _hovered ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
-              fontWeight: _hovered ? FontWeight.w600 : FontWeight.w500,
-            ),
-          ),
-        ),
       ),
     );
   }

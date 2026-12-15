@@ -101,6 +101,24 @@ abstract class AppLocalizations {
     Locale('th'),
   ];
 
+  /// No description provided for @navHome.
+  ///
+  /// In en, this message translates to:
+  /// **'Home'**
+  String get navHome;
+
+  /// No description provided for @navDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads'**
+  String get navDownload;
+
+  /// No description provided for @navPages.
+  ///
+  /// In en, this message translates to:
+  /// **'Pages'**
+  String get navPages;
+
   /// No description provided for @navBrand.
   ///
   /// In en, this message translates to:
@@ -110,7 +128,7 @@ abstract class AppLocalizations {
   /// No description provided for @navBadge.
   ///
   /// In en, this message translates to:
-  /// **'EXPERIMENTAL v0.1'**
+  /// **'EXPERIMENTAL v0.2'**
   String get navBadge;
 
   /// No description provided for @navArchitecture.
@@ -200,7 +218,7 @@ abstract class AppLocalizations {
   /// No description provided for @heroMicroText.
   ///
   /// In en, this message translates to:
-  /// **'Currently in early development (v0.1).'**
+  /// **'Currently in early development (v0.2).'**
   String get heroMicroText;
 
   /// No description provided for @aboutTitle.
@@ -698,13 +716,13 @@ abstract class AppLocalizations {
   /// No description provided for @roadmapSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Early experimental release (v0.1). Actively evolving; stability and latency work ongoing.'**
+  /// **'Early experimental release (v0.2). Actively evolving; stability and latency work ongoing.'**
   String get roadmapSubtitle;
 
   /// No description provided for @roadmapStatus1.
   ///
   /// In en, this message translates to:
-  /// **'Early experimental release (v0.1).'**
+  /// **'Early experimental release (v0.2).'**
   String get roadmapStatus1;
 
   /// No description provided for @roadmapStatus2.

@@ -1,6 +1,8 @@
 import "package:flutter_test/flutter_test.dart";
+import "package:flutter/services.dart";
 import "package:page/app/app.dart";
 import "package:page/core/state/app_scope.dart";
+import "package:page/presentation/pages/landing_page.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
 void main() {
@@ -13,5 +15,36 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.text("PARALLAX"), findsWidgets);
+  });
+
+  testWidgets("versioned routes follow navigation and browser history", (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(await SharedPreferences.getInstance());
+    await tester.pumpWidget(ParallaxApp(controller: controller));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    Future<void> showRoute(String path) async {
+      final message = const JSONMethodCodec().encodeMethodCall(
+        MethodCall('pushRouteInformation', {'location': path}),
+      );
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/navigation', message, (_) {},
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+    }
+
+    expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.home);
+    for (final tab in LandingTab.values) {
+      await showRoute('/v1/${tab.name}');
+      expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, tab);
+    }
+
+    // Browser back/forward sends route information as well as direct links.
+    await showRoute('/v1/quest');
+    expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.quest);
+    await showRoute('/v1/downloads');
+    expect(tester.widget<LandingPage>(find.byType(LandingPage)).tab, LandingTab.download);
   });
 }

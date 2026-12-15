@@ -1,7 +1,8 @@
-import "package:flutter/foundation.dart";
+
 import "package:flutter/material.dart";
 import "package:flutter/services.dart";
 import "package:url_launcher/url_launcher.dart";
+import "package:url_launcher/link.dart";
 
 import "../../domain/entities/landing_data.dart";
 import "../../l10n/app_localizations.dart";
@@ -21,8 +22,12 @@ const String _kBuildTimestamp = String.fromEnvironment(
   defaultValue: 'dev build',
 );
 
+enum LandingTab { home, quest, features, architecture, setup, protocol, roadmap, community, download }
+
 class LandingPage extends StatefulWidget {
-  const LandingPage({super.key, required this.viewModel});
+  const LandingPage({super.key, required this.viewModel, required this.tab, required this.navigate});
+  final LandingTab tab;
+  final ValueChanged<LandingTab> navigate;
 
   final LandingViewModel viewModel;
 
@@ -33,17 +38,6 @@ class LandingPage extends StatefulWidget {
 class _LandingPageState extends State<LandingPage> {
   late final ScrollController _scrollController;
   final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0);
-
-  final GlobalKey _heroKey = GlobalKey();
-  final GlobalKey _aboutKey = GlobalKey();
-  final GlobalKey _architectureKey = GlobalKey();
-  final GlobalKey _featuresKey = GlobalKey();
-  final GlobalKey _howItWorksKey = GlobalKey();
-  final GlobalKey _gettingStartedKey = GlobalKey();
-  final GlobalKey _protocolKey = GlobalKey();
-  final GlobalKey _roadmapKey = GlobalKey();
-  final GlobalKey _questKey = GlobalKey();
-  final GlobalKey _communityKey = GlobalKey();
 
   @override
   void initState() {
@@ -57,50 +51,6 @@ class _LandingPageState extends State<LandingPage> {
     _scrollController.dispose();
     _scrollOffset.dispose();
     super.dispose();
-  }
-
-  void _scrollToSection(String sectionKey) {
-    GlobalKey? targetKey;
-    switch (sectionKey) {
-      case "hero":
-        targetKey = _heroKey;
-        break;
-      case "about":
-        targetKey = _aboutKey;
-        break;
-      case "architecture":
-        targetKey = _architectureKey;
-        break;
-      case "features":
-        targetKey = _featuresKey;
-        break;
-      case "howItWorks":
-        targetKey = _howItWorksKey;
-        break;
-      case "gettingStarted":
-        targetKey = _gettingStartedKey;
-        break;
-      case "protocol":
-        targetKey = _protocolKey;
-        break;
-      case "roadmap":
-        targetKey = _roadmapKey;
-        break;
-      case "quest":
-        targetKey = _questKey;
-        break;
-      case "community":
-        targetKey = _communityKey;
-        break;
-    }
-
-    if (targetKey?.currentContext != null) {
-      Scrollable.ensureVisible(
-        targetKey!.currentContext!,
-        duration: const Duration(milliseconds: 600),
-        curve: Curves.easeInOutCubic,
-      );
-    }
   }
 
   @override
@@ -126,85 +76,20 @@ class _LandingPageState extends State<LandingPage> {
               padding: const EdgeInsets.only(top: 64),
               child: Column(
                 children: [
-                  HeroSection(
-                    key: _heroKey,
-                    l10n: l10n,
-                    fallback: fallbackData.hero,
-                    onGetStarted: () => _scrollToSection("gettingStarted"),
-                  ),
-                  SectionWrapper(
-                    key: _aboutKey,
-                    scrollOffset: _scrollOffset,
-                    child: AboutSection(l10n: l10n, fallback: fallbackData.about),
-                  ),
-                  SectionWrapper(
-                    key: _architectureKey,
-                    scrollOffset: _scrollOffset,
-                    child: ArchitectureSection(
-                      l10n: l10n,
-                      fallback: fallbackData.architecture,
-                    ),
-                  ),
-                  SectionWrapper(
-                    key: _questKey,
-                    scrollOffset: _scrollOffset,
-                    child: QuestShowcaseSection(l10n: l10n),
-                  ),
-                  SectionWrapper(
-                    key: _featuresKey,
-                    scrollOffset: _scrollOffset,
-                    child: FeaturesSection(
-                      l10n: l10n,
-                      fallbackItems: fallbackData.features,
-                    ),
-                  ),
-                  SectionWrapper(
-                    key: _howItWorksKey,
-                    scrollOffset: _scrollOffset,
-                    child: HowItWorksSection(
-                      l10n: l10n,
-                      fallbackSteps: fallbackData.steps,
-                    ),
-                  ),
-                  SectionWrapper(
-                    key: _gettingStartedKey,
-                    scrollOffset: _scrollOffset,
-                    child: GettingStartedSection(
-                      l10n: l10n,
-                      fallbackSamples: fallbackData.gettingStarted,
-                    ),
-                  ),
-                  SectionWrapper(
-                    key: _protocolKey,
-                    scrollOffset: _scrollOffset,
-                    child: ProtocolSection(
-                      l10n: l10n,
-                      fallback: fallbackData.protocol,
-                    ),
-                  ),
-                  SectionWrapper(
-                    key: _roadmapKey,
-                    scrollOffset: _scrollOffset,
-                    child: RoadmapSection(
-                      l10n: l10n,
-                      fallback: fallbackData.roadmap,
-                    ),
-                  ),
-                  SectionWrapper(
-                    key: _communityKey,
-                    scrollOffset: _scrollOffset,
-                    child: CommunitySection(
-                      l10n: l10n,
-                      fallback: fallbackData.community,
-                    ),
-                  ),
-                  SectionWrapper(
-                    scrollOffset: _scrollOffset,
-                    child: FinalCtaSection(
-                      l10n: l10n,
-                      fallback: fallbackData.finalCta,
-                    ),
-                  ),
+                  ...switch (widget.tab) {
+                    LandingTab.home => [
+                      HeroSection(l10n: l10n, fallback: fallbackData.hero, onGetStarted: () => widget.navigate(LandingTab.download)),
+                      AboutSection(l10n: l10n, fallback: fallbackData.about),
+                    ],
+                    LandingTab.quest => [QuestShowcaseSection(l10n: l10n)],
+                    LandingTab.features => [FeaturesSection(l10n: l10n, fallbackItems: fallbackData.features)],
+                    LandingTab.architecture => [ArchitectureSection(l10n: l10n, fallback: fallbackData.architecture)],
+                    LandingTab.setup => [HowItWorksSection(l10n: l10n, fallbackSteps: fallbackData.steps), GettingStartedSection(l10n: l10n, fallbackSamples: fallbackData.gettingStarted)],
+                    LandingTab.protocol => [ProtocolSection(l10n: l10n, fallback: fallbackData.protocol)],
+                    LandingTab.roadmap => [RoadmapSection(l10n: l10n, fallback: fallbackData.roadmap)],
+                    LandingTab.community => [CommunitySection(l10n: l10n, fallback: fallbackData.community), FinalCtaSection(l10n: l10n, fallback: fallbackData.finalCta)],
+                    LandingTab.download => [const _Downloads()],
+                  },
                   // Footer
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
@@ -265,7 +150,7 @@ class _LandingPageState extends State<LandingPage> {
             top: 0,
             left: 0,
             right: 0,
-            child: ParallaxHeader(onNavigateToSection: _scrollToSection),
+            child: ParallaxHeader(active: widget.tab.name, navigate: (name) => widget.navigate(LandingTab.values.byName(name))),
           ),
         ],
       ),
@@ -444,7 +329,7 @@ class HeroSection extends StatelessWidget {
             children: [
               _HeroInstallCard(
                 title: l10n?.sample1Title ?? "One command (curl + bash)",
-                command: "curl -fsSL https://raw.githubusercontent.com/asodya/parallax/main/install.sh | bash",
+                command: "curl -fsSL https://parallax.asodya.com/install.sh | bash",
                 copyTooltip: l10n?.copyCommand ?? "Copy command",
                 copiedToast: l10n?.commandCopied ?? "Copied to clipboard",
               ),
@@ -456,7 +341,7 @@ class HeroSection extends StatelessWidget {
               ),
               _HeroInstallCard(
                 title: l10n?.sample4Title ?? "Repository flow",
-                command: "git clone https://github.com/asodya/parallax.git\ncd parallax\n./packaging/install-debian.sh",
+                command: "git clone https://github.com/wilsonborba/parallax.git\ncd parallax\n./packaging/install-debian.sh",
                 copyTooltip: l10n?.copyCommand ?? "Copy command",
                 copiedToast: l10n?.commandCopied ?? "Copied to clipboard",
               ),
@@ -1611,65 +1496,29 @@ class _ArchitectureColumn extends StatelessWidget {
   }
 }
 
-class SectionWrapper extends StatefulWidget {
-  const SectionWrapper({
-    super.key,
-    required this.child,
-    required this.scrollOffset,
-  });
-
-  final Widget child;
-  final ValueListenable<double> scrollOffset;
-
-  @override
-  State<SectionWrapper> createState() => _SectionWrapperState();
-}
-
-class _SectionWrapperState extends State<SectionWrapper> {
-  bool _visible = false;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.scrollOffset.addListener(_handleScroll);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _evaluateVisibility());
-  }
-
-  @override
-  void dispose() {
-    widget.scrollOffset.removeListener(_handleScroll);
-    super.dispose();
-  }
-
-  void _handleScroll() {
-    if (!_visible) {
-      _evaluateVisibility();
-    }
-  }
-
-  void _evaluateVisibility() {
-    if (!mounted || _visible) return;
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final offset = box.localToGlobal(Offset.zero).dy;
-    final screenHeight = MediaQuery.of(context).size.height;
-    if (offset < screenHeight * 0.95) {
-      setState(() => _visible = true);
-    }
-  }
+class _Downloads extends StatelessWidget {
+  const _Downloads();
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedOpacity(
-      duration: const Duration(milliseconds: 500),
-      opacity: _visible ? 1 : 0,
-      child: widget.child,
-    );
+    final strings = AppLocalizations.of(context)!;
+    const release = 'https://github.com/wilsonborba/parallax/releases/download/v0.2.0';
+    return _SectionContainer(child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(strings.navDownload, style: Theme.of(context).textTheme.headlineLarge),
+        const SizedBox(height: 24),
+        for (final (label, file) in [
+          ('Meta Quest · Android 10+ (.apk)', 'parallax-quest.apk'),
+          ('Debian 13 · Linux x86-64 (.deb)', 'parallax-host_0.2.0_amd64.deb'),
+        ])
+          Padding(padding: const EdgeInsets.only(bottom: 16), child:
+            Link(uri: Uri.parse('$release/$file'), builder: (context, follow) =>
+              FilledButton.icon(onPressed: follow, icon: const Icon(Icons.download), label: Text(label)))),
+        const SizedBox(height: 8),
+        _InstallPill(copiedToast: strings.commandCopied, command: 'curl -fsSL https://parallax.asodya.com/install.sh | bash'),
+      ],
+    ));
   }
 }
 
@@ -1693,7 +1542,7 @@ void _copyCommand(BuildContext context, String value, String copiedToast) {
   _showToast(context, copiedToast);
 }
 
-const _githubUrl = "https://github.com/asodya/parallax";
+const _githubUrl = "https://github.com/wilsonborba/parallax";
 
 Future<void> _openGithub(BuildContext context) async {
   final uri = Uri.parse(_githubUrl);
