@@ -150,6 +150,12 @@ class SiteBrowserTest(unittest.TestCase):
                     self.assertLessEqual(dimensions['scroll'], dimensions['width'], (width, lang, route, dimensions, self.js("[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth).map(e=>[e.tagName,e.className,e.textContent.slice(0,60),e.getBoundingClientRect().right])")))
                     self.assertEqual([], dimensions['nested'], (width, lang, route, dimensions))
                     self.assertEqual(1, self.js("document.querySelectorAll('main h1').length"))
+                    prohibited_controls = self.js('''[...document.querySelectorAll('button, a')]
+                        .map(el => ({tag: el.tagName, id: el.id, text: el.textContent}))
+                        .filter(item => /[\\u2192\\u2197\\u25d0\\u2630\\ufe0e\\ufe0f\\u2600-\\u27bf]|\\p{Extended_Pictographic}/u.test(item.text))''')
+                    self.assertEqual([], prohibited_controls, (width, lang, route, prohibited_controls))
+                    self.assertTrue(self.js("!!document.querySelector('#theme svg') && !!document.querySelector('#theme').getAttribute('aria-label')"))
+                    self.assertTrue(self.js("!!document.querySelector('#menu-button svg') && !!document.querySelector('#menu-button').getAttribute('aria-label')"))
                     if width >= 768:
                         geometry = self.js('''(() => {
                           const r = s => document.querySelector(s).getBoundingClientRect();
