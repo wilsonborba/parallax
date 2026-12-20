@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.2 - 2026-12-20
+
+### Bug Fixes
+
+- Replace Unicode symbols in website buttons and links with inline vector SVGs
+
 ## v0.3.1 - 2026-12-15
 
 ### Bug Fixes
