@@ -263,7 +263,7 @@ main {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
   min-height: 48px;
   padding: 12px 20px;
   border-radius: 7px;
@@ -273,6 +273,15 @@ main {
   background: var(--surface);
   color: var(--text);
   cursor: pointer
+}
+
+.button svg,
+.icon-button svg,
+.card a svg,
+.highlight a svg,
+.article a svg {
+  flex-shrink: 0;
+  display: block
 }
 
 .button.primary {
@@ -350,7 +359,9 @@ main {
 }
 
 .highlight a {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 12px;
   font-size: 13px;
   font-weight: 750
@@ -440,6 +451,9 @@ main {
 }
 
 .card a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--purple);
   text-decoration: underline
 }
@@ -491,6 +505,9 @@ main {
 }
 
 .article a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--purple);
   text-decoration: underline
 }

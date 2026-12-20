@@ -56,6 +56,8 @@
   };
   const link = (r, label, attrs = '') => `<a href="/v1/${r}" ${attrs}>${label}</a>`;
   const card = (title, desc) => `<article class="card"><h2>${title}</h2><p>${desc}</p></article>`;
+  const iconArrowUpRight = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>';
+  const iconArrowRight = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>';
   const groupLinks = (group, names) => group.map(r => {
     const name = names[r];
     const label = name.startsWith('nav') || name === 'gettingStartedTitle' ? t(name) : escape(name);
@@ -112,14 +114,14 @@
       <article class="highlight">
         <h2>${t(title)}</h2>
         <p>${t(description)}</p>
-        ${link(target, `${t('siteMore')} <span aria-hidden="true">↗</span>`)}
+        ${link(target, `${t('siteMore')} ${iconArrowUpRight}`)}
       </article>`).join('');
     return `<div class="home grid">
       <section class="hero-copy">
         <h1>${t('siteHeroLine1')} <em>${t('siteHeroLine2')}</em></h1>
         <p>${t('siteHeroIntro')}</p>
         <div class="actions">
-          ${link('download#install', `${t('siteHeroCta')} <span aria-hidden="true">↗</span>`, 'class="button primary"')}
+          ${link('download#install', `${t('siteHeroCta')} ${iconArrowUpRight}`, 'class="button primary"')}
         </div>
       </section>
       <div class="hero-visual">
@@ -139,8 +141,8 @@
       .map(n => card(t(`roadmapItem${n}Title`), t(`roadmapItem${n}Desc`))).join('');
     const communityCards = [
       card(t('communityItem1'), t('communityDescription')),
-      card(t('communityItem2'), `<a href="${github}/tree/main/proto">${t('navProtocol')} ↗</a>`),
-      card(t('communityItem3'), `<a href="${github}">GitHub ↗</a>`),
+      card(t('communityItem2'), `<a href="${github}/tree/main/proto">${t('navProtocol')} ${iconArrowUpRight}</a>`),
+      card(t('communityItem3'), `<a href="${github}">GitHub ${iconArrowUpRight}</a>`),
     ].join('');
     const content = {
       features: [t('featuresTitle'), t('featuresSubtitle'), featureCards],
@@ -166,8 +168,8 @@
       <article class="article">
         <h2>${t('navDownload')}</h2>
         <p>${t('siteSetupDownloads')}</p>
-        <p>${link('download', `${t('navDownload')} →`, 'class="button"')}</p>
-        <p>${link('download#install', `${t('siteTerminalLink')} →`)}</p>
+        <p>${link('download', `${t('navDownload')} ${iconArrowRight}`, 'class="button"')}</p>
+        <p>${link('download#install', `${t('siteTerminalLink')} ${iconArrowRight}`)}</p>
         <h2>${t('siteConnect')}</h2><p>${t('siteConnectDesc')}</p>
         <h2>${t('siteSecurity')}</h2><p>${t('siteSecurityDesc')}</p>
       </article>` : `
@@ -175,7 +177,7 @@
         <ul>${[1, 2, 3, 4, 5].map(n => `<li>${t(`protocolHighlight${n}`)}</li>`).join('')}</ul>
         <h2>${t('protocolPayloadNotesTitle')}</h2>
         <p>${t('protocolNote1')}</p><p>${t('protocolNote2')}</p>
-        <p><a href="${github}/tree/main/proto">${t('communityItem2')} ↗</a></p>
+        <p><a href="${github}/tree/main/proto">${t('communityItem2')} ${iconArrowUpRight}</a></p>
       </article>`;
     return `<div class="content grid">
       ${heading(t(isSetup ? 'gettingStartedTitle' : 'protocolTitle'),
@@ -203,7 +205,7 @@
           platform === 'mac-intel' ? t('siteMacIntelNote') :
           platform === 'windows' ? t('siteWindowsNote') : `${t('siteRelease')} ${escape(assets?.native_version || '')}`}</p>
         ${file ? `<a class="button primary" href="${release}/${escape(file)}">
-          ${t(action)} <span aria-hidden="true">↗</span>
+          ${t(action)} ${iconArrowUpRight}
         </a>` : `<span class="unavailable">${t('siteUnavailable')}</span>`}
       </article>`).join('');
     return `<div class="content grid">
